@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="es-AR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B0D12">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Centro familiar</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@200;300;500;600;700;800&display=swap" rel="stylesheet">
+<style>html,body{margin:0;background:#0B0D12;color:#E8EAF0;font-family:Manrope,system-ui,sans-serif}</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="layer"></div>
+<script>
+/* Cargador del panel (este archivo no cambia nunca).
+   Busca la última versión publicada en GitHub y la carga.
+   Si no hay internet, usa la copia guardada en esta misma carpeta. */
+(function () {
+  var REPO = 'fillmoremauro/panel-familia';
+  var VER_URL = 'https://raw.githubusercontent.com/' + REPO + '/main/version.json';
+  var CDN = 'https://cdn.jsdelivr.net/gh/' + REPO + '@v';
+  var FILES = ['ha.js', 'plano.js', 'app.js'];
+  var CHECK_MIN = 30;
+  function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
+  function sess(k, v) { try { if (v === undefined) return sessionStorage.getItem(k); if (v === null) sessionStorage.removeItem(k); else sessionStorage.setItem(k, v); } catch (e) { return null; } }
+  function getVersion(cb) {
+    var x = new XMLHttpRequest();
+    x.open('GET', VER_URL + '?t=' + Date.now());
+    x.timeout = 8000;
+    x.onload = function () { try { cb(x.status === 200 ? String(JSON.parse(x.responseText).version) : null); } catch (e) { cb(null); } };
+    x.onerror = x.ontimeout = function () { cb(null); };
+    x.send();
+  }
+  function load(base, q, onFail) {
+    var l = document.createElement('link');
+    l.rel = 'stylesheet'; l.href = base + 'styles.css' + q;
+    l.onerror = onFail;
+    document.head.appendChild(l);
+    var i = 0;
+    (function next() {
+      if (i >= FILES.length) return;
+      var s = document.createElement('script');
+      s.src = base + FILES[i++] + q;
+      s.onload = next;
+      s.onerror = onFail;
+      document.body.appendChild(s);
+    })();
+  }
+  var current = null;
+  function failCDN() {
+    if (window.__cfFailed) return; window.__cfFailed = true;
+    sess('cf_local', String(Date.now()));
+    location.reload();
+  }
+  function loadLocal() { window.PANEL_SOURCE = 'local'; load('./', '?local=' + (store('cf_ver') || '0'), function () {}); }
+  var forced = +(sess('cf_local') || 0);
+  if (forced && Date.now() - forced < 10 * 60000) { loadLocal(); }
+  else {
+    sess('cf_local', null);
+    getVersion(function (v) {
+      v = v || store('cf_ver');
+      if (!v) { loadLocal(); return; }
+      store('cf_ver', v); current = v;
+      window.PANEL_SOURCE = 'github v' + v;
+      load(CDN + v + '/app/', '', failCDN);
+    });
+  }
+  /* Cada 30 min se fija si hay versión nueva; recarga solo si nadie está usando la pantalla. */
+  function idle() {
+    try { return typeof S !== 'undefined' && !S.timer && !S.alarm && !S.modal && Date.now() - S.lastTouch > 3 * 60000; } catch (e) { return true; }
+  }
+  setInterval(function () {
+    getVersion(function (v) {
+      if (!v) return;
+      if ((current && v !== current) || (!current && window.PANEL_SOURCE === 'local')) {
+        store('cf_ver', v);
+        var tries = 0;
+        var t = setInterval(function () { if (idle() || ++tries > 120) { clearInterval(t); sess('cf_local', null); location.reload(); } }, 30000);
+      }
+    });
+  }, CHECK_MIN * 60000);
+})();
+</script>
+</body>
+</html>

@@ -122,13 +122,22 @@ nav.nav svg{width:23px;height:23px}
 
 /* Casa */
 .casa{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;height:100%}
-.plano-card{padding:12px;align-items:center;justify-content:center;height:100%;aspect-ratio:600/790}
+.plano-card{position:relative;padding:0;overflow:hidden;align-items:stretch;justify-content:center;height:100%;aspect-ratio:1051/1131;background:rgba(0,0,0,.25)}
+.plano-card .plano{display:block;width:100%;height:100%}
+.plano-hud{position:absolute;left:37%;top:35.5%;right:4%;bottom:4%;display:flex;flex-direction:column;justify-content:flex-start;gap:10px;padding:14px 6px}
+.hud-n{display:flex;align-items:baseline;gap:8px}.hud-n b{font-size:40px;font-weight:300;color:var(--amber);line-height:1}.hud-n span{font-weight:700;color:var(--muted)}
+.hud-sc{display:flex;flex-direction:column;gap:8px}
+.tiles.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.tile.sm{min-height:50px;border-radius:14px;padding:0 12px;font-size:14px;gap:6px}
+.tile.sm .lbl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tile.sm .st{font-size:10px;white-space:nowrap}
+.side>.card{padding:14px 16px;gap:10px}
 .plano{width:100%;height:100%}
 .pl-room{font:700 12px Manrope,Inter,system-ui,sans-serif;fill:#6E7584;text-anchor:middle;letter-spacing:.3px}
 .pl-room.small{font-size:11px}.pl-room.tiny{font-size:9px}
 .pl-room.soft{fill:#5E8C6E;font-size:14px;font-weight:800;letter-spacing:1.5px}
 .pl-room.water{fill:#9BE3FF;font-size:13px;font-weight:800;letter-spacing:1.5px}
-.pl-label{font:800 11px Manrope,Inter,system-ui,sans-serif;fill:#C9CEDA;text-anchor:middle;paint-order:stroke;stroke:#10131A;stroke-width:4px;letter-spacing:.2px}
+.pl-label{font:800 19px Manrope,Inter,system-ui,sans-serif;fill:#C9CEDA;text-anchor:middle;paint-order:stroke;stroke:rgba(10,12,18,.9);stroke-width:7px;letter-spacing:.2px}
 .pl-label.on{fill:#FFD38A}
 .pl-hot{cursor:pointer}
 .side{display:flex;flex-direction:column;gap:16px;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#2A2E38 transparent}
@@ -326,3 +335,4 @@ nav.nav svg{width:23px;height:23px}
   nav.nav{position:sticky;bottom:0}
   nav.nav button span{display:none}
 }
+.side .robot{background:none;border:0;padding:0}

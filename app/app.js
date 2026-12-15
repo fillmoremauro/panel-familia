@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -468,23 +468,29 @@ function viewListas() {
 
 /* ---------------- casa */
 function viewCasa() {
-  const group = (kinds, title, note = '') => {
-    const ps = PLANO_PUNTOS.filter((p) => kinds.includes(p.kind));
-    return `<section class="card"><div class="card-h"><h2>${title}</h2><span>${note}</span></div><div class="tiles">${ps.map((p) => {
-      const st = puntoState(p.id);
-      return `<button class="tile ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}">${esc(p.label)}${p.protected ? ' 🔒' : ''}<span class="st">${st === 'on' ? 'ON' : st === 'na' ? puntoMissing(p.id) : 'OFF'}</span></button>`;
-    }).join('')}</div></section>`;
+  const tile = (p) => {
+    const st = puntoState(p.id);
+    return `<button class="tile sm ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}"><span class="lbl">${esc(p.label)}${p.protected ? ' 🔒' : ''}</span><span class="st">${st === 'on' ? 'ON' : st === 'na' ? puntoMissing(p.id) : 'OFF'}</span></button>`;
   };
+  const lights = PLANO_PUNTOS.filter((p) => p.kind === 'light');
+  const pumps = PLANO_PUNTOS.filter((p) => p.kind === 'pump');
+  const nOn = lights.filter((p) => puntoState(p.id) === 'on').length;
   const cams = PLANO_PUNTOS.filter((p) => p.kind === 'camera' && puntoEntity(p.id) && ha.states[puntoEntity(p.id)]);
   const camHtml = cams.length ? `<section class="card"><div class="card-h"><h2>Cámaras</h2></div><div class="cams">${cams.map((p) => { const ent = puntoEntity(p.id); return `<button class="cam" data-act="plano" data-id="${p.id}"><img src="${camUrl(ent)}" alt=""><span>${esc(p.label)}</span></button>`; }).join('')}</div></section>` : '';
   const vac = puntoEntity('martita') && ha.states[puntoEntity('martita')];
-  const robot = vac ? `<section class="card"><div class="card-h"><h2>Martita</h2><span>${esc(vacText(vac))}</span></div><div class="row2"><button class="btn ok" data-act="vac" data-cmd="start">A limpiar</button><button class="btn ghost" data-act="vac" data-cmd="return_to_base">A la base</button></div></section>` : '';
+  const robot = vac ? `<section class="card"><div class="robot"><div class="grow"><b>Martita</b><span class="small muted" style="font-weight:700">${esc(vacText(vac))}</span></div><button class="btn sm ${vac.state === 'cleaning' ? 'ghost' : 'ok'}" data-act="vac" data-cmd="${vac.state === 'cleaning' ? 'return_to_base' : 'start'}">${vac.state === 'cleaning' ? 'A la base' : 'A limpiar'}</button></div></section>` : '';
   return `<div class="casa">
-    <section class="card plano-card">${renderPlanoSVG(puntoState)}</section>
+    <section class="card plano-card">${renderPlanoSVG(puntoState)}
+      <div class="plano-hud">
+        <div class="hud-n"><b>${nOn}</b><span>${nOn === 1 ? 'luz prendida' : 'luces prendidas'}</span></div>
+        ${nOn ? '<button class="btn sm dark" data-act="lights-off">Apagar todas las luces</button>' : ''}
+        <div class="hud-sc">${(S.cfg.scenes || []).map((sc, i) => `<button class="btn sm ${sc.style === 'dark' ? 'dark' : 'soft'}" data-act="scene" data-i="${i}">${esc(sc.name)}</button>`).join('')}</div>
+        <div class="small muted" style="font-weight:600">Tocá un punto del plano para prender o apagar</div>
+      </div>
+    </section>
     <div class="side">
-      <section class="card"><div class="card-h"><h2>Escenas</h2></div><div class="row2">${(S.cfg.scenes || []).map((s, i) => `<button class="btn ${s.style === 'dark' ? 'dark' : 'soft'}" data-act="scene" data-i="${i}">${esc(s.name)}</button>`).join('')}</div></section>
-      ${group(['light'], 'Luces', 'tocá en el plano o acá')}
-      ${group(['pump'], 'Pileta y agua', 'con PIN de adulto')}
+      <section class="card"><div class="card-h"><h2>Luces</h2></div><div class="tiles two">${lights.map(tile).join('')}</div></section>
+      <section class="card"><div class="card-h"><h2>Pileta y agua</h2><span>con PIN</span></div><div class="tiles two">${pumps.map(tile).join('')}</div></section>
       ${robot}
       ${camHtml}
     </div>
@@ -658,6 +664,11 @@ const A = {
   listtab(ds) { S.listTab = ds.k; render(); },
   plano(ds) { tapPunto(ds.id); },
   scene(ds) { runScene(+ds.i); },
+  async 'lights-off'() {
+    const ents = PLANO_PUNTOS.filter((p) => p.kind === 'light' && puntoState(p.id) === 'on').map((p) => puntoEntity(p.id));
+    for (const e of ents) await setEntity(e, false);
+    toast('Luces apagadas');
+  },
   async vac(ds) {
     const ent = puntoEntity('martita'); if (!ent) return;
     try { await ha.callService('vacuum', ds.cmd, {}, { entity_id: ent }); toast(ds.cmd === 'start' ? 'Martita sale a limpiar' : 'Martita vuelve a la base'); } catch (e) { toast(e.message, true); }

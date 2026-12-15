@@ -20,7 +20,7 @@
 (function () {
   var REPO = 'fillmoremauro/panel-familia';
   var VER_URL = 'https://raw.githubusercontent.com/' + REPO + '/main/version.json';
-  var CDN = 'https://cdn.jsdelivr.net/gh/' + REPO + '@v';
+  var CDN = 'https://cdn.jsdelivr.net/gh/' + REPO + '@';
   var FILES = ['ha.js', 'plano.js', 'app.js'];
   var CHECK_MIN = 30;
   function store(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } }
@@ -29,7 +29,7 @@
     var x = new XMLHttpRequest();
     x.open('GET', VER_URL + '?t=' + Date.now());
     x.timeout = 8000;
-    x.onload = function () { try { cb(x.status === 200 ? String(JSON.parse(x.responseText).version) : null); } catch (e) { cb(null); } };
+    x.onload = function () { try { var j = JSON.parse(x.responseText); cb(x.status === 200 ? String(j.ref || ('v' + j.version)) : null); } catch (e) { cb(null); } };
     x.onerror = x.ontimeout = function () { cb(null); };
     x.send();
   }
@@ -63,7 +63,7 @@
       v = v || store('cf_ver');
       if (!v) { loadLocal(); return; }
       store('cf_ver', v); current = v;
-      window.PANEL_SOURCE = 'github v' + v;
+      window.PANEL_SOURCE = 'github ' + v;
       load(CDN + v + '/app/', '', failCDN);
     });
   }

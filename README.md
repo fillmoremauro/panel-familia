@@ -11,3 +11,6 @@ No contiene claves: el token de Home Assistant queda guardado solo en el navegad
 ## Publicar una versión
 1. Cambiar `VERSION` en `app/app.js`, commit de `app/` (commit A).
 2. Poner en `version.json` la versión y `"ref": "<sha de A>"`, commit y push de `main`.
+
+## Nota
+El cargador instalado carga siempre `styles.css`, `ha.js`, `plano.js` y `app.js`. El código nuevo tiene que ir dentro de esos archivos (no agregar archivos nuevos).

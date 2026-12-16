@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.8.0';
+const VERSION = '0.9.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -135,7 +135,7 @@ function autoConfig() {
     family: 'Nuestra casa',
     pinHash: null,
     stations: defaultStations(), musicVol: 60, ytKey: '',
-    photos: false,
+    photos: false, shopAlert: 10,
     calendars: ha.entities('calendar').map((e) => e.entity_id),
     shopping, pendientes: pend,
     weather: (ha.entities('weather')[0] || {}).entity_id || '',
@@ -458,6 +458,8 @@ function header() {
     <div class="clock" data-clock>${hhmm(n)}</div>
     <div class="date"><b>${esc(cap(n.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}</b><span class="muted small" style="font-weight:700"><i data-conn class="dot${ha.connected ? '' : ' off'}" style="display:inline-block;margin-right:6px"></i>${esc(S.cfg.family)}</span></div>
     <div class="grow"></div>
+    ${notesCount() ? `<button class="chip nchip" data-act="tab" data-tab="mensajes" aria-label="Ver mensajes"><span class="ce">📝</span><b>${notesCount()}</b></button>` : ''}
+    ${shopThreshold() > 0 && shopCount() >= shopThreshold() ? `<button class="chip schip" data-act="tab" data-tab="listas"><span class="ce">🛒</span><span>Hora de comprar</span></button>` : ''}
     ${tchip}
     ${wchip}
     <button class="iconbtn" data-act="settings" aria-label="Ajustes">${SVG.gear}</button>
@@ -466,7 +468,7 @@ function header() {
 
 function nav() {
   const it = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map], ['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['mensajes', 'Mensajes', SVG.note], ['musica', 'Música', SVG.music], ['teles', 'Teles', SVG.tv]];
-  return `<nav class="nav">${it.map(([id, l, ic]) => `<button class="${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${ic}<span>${l}</span>${id === 'tareas' && pendApprovals() ? `<em class="bdg">${pendApprovals()}</em>` : ''}</button>`).join('')}</nav>`;
+  return `<nav class="nav">${it.map(([id, l, ic]) => `<button class="${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${ic}<span>${l}</span>${id === 'tareas' && pendApprovals() ? `<em class="bdg">${pendApprovals()}</em>` : ''}${id === 'mensajes' && notesCount() ? `<em class="bdg soft">${notesCount()}</em>` : ''}${id === 'listas' && shopThreshold() > 0 && shopCount() >= shopThreshold() ? '<em class="bdg">!</em>' : ''}</button>`).join('')}</nav>`;
 }
 
 function viewTab() {
@@ -542,6 +544,7 @@ function viewInicio() {
     <div class="stack">
       <section class="card shopcard">
         <div class="card-h"><h2>Compras</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="tab" data-tab="listas">Ver todo →</button></div>
+        ${shopThreshold() > 0 && shopCount() >= shopThreshold() ? `<button class="shopbanner" data-act="tab" data-tab="listas">🛒 Ya hay ${shopCount()} productos — es hora de ir a comprar</button>` : ''}
         <div class="items">${shopTiles(12)}</div>
         <form class="add" data-form="add" data-list="shopping"><input name="t" placeholder="Necesito…" autocomplete="off"><button class="btn" type="submit">Agregar</button></form>
       </section>
@@ -775,6 +778,7 @@ function viewAjustes() {
       <label class="field">Protector de pantalla (minutos sin tocar, 0 = nunca)<input data-f="saverMin" inputmode="numeric" value="${esc(f.saverMin)}"></label>
       <label class="checks"><label><input type="checkbox" data-fb="photos" ${f.photos ? 'checked' : ''}>Mostrar fotos de la familia en el protector</label></label>
       ${f.photos ? '<p class="small muted" style="font-weight:600;margin:0">Subí las fotos en Home Assistant → Multimedia (Media) → carpeta Local. Aparecen solas en el protector.</p>' : ''}
+      <label class="field">Avisar "hora de comprar" cuando la lista tenga (productos, 0 = nunca)<input data-f="shopAlert" inputmode="numeric" value="${esc(f.shopAlert != null ? f.shopAlert : 10)}"></label>
       <div class="row2"><label class="field">Bomba de agua: si la prenden desde otro lado, apagar a los (min, 0 = no)<input data-fg="bomba" inputmode="numeric" value="${esc(guardMinF(f, 'bomba'))}"></label><label class="field">Filtro pileta: ídem (min, 0 = no)<input data-fg="filtro" inputmode="numeric" value="${esc(guardMinF(f, 'filtro'))}"></label></div>
       <label class="field">Lista de compras<select data-f="shopping">${opts('todo', f.shopping)}</select></label>
       <label class="field">Pendientes de la casa<select data-f="pendientes">${opts('todo', f.pendientes)}</select></label>
@@ -1156,6 +1160,7 @@ const A = {
     f.pumpGuard = { bomba: Math.max(0, parseInt(guardMinF(f, 'bomba'), 10) || 0), filtro: Math.max(0, parseInt(guardMinF(f, 'filtro'), 10) || 0) };
     f.countdowns = f.countdowns.filter((c) => c.title && c.date);
     f.photos = !!f.photos;
+    f.shopAlert = Math.max(0, parseInt(f.shopAlert, 10) || 0);
     S.cfg = f; S.form = null;
     await saveCfg();
     if (S.cfg.photos) loadPhotos(); else S.photos = [];
@@ -1381,6 +1386,9 @@ function screenToday(id) {
   return { base: k.baseMin || 0, extra, unlocked: p.done >= p.total, left: p.total - p.done, p };
 }
 const pendApprovals = () => (S.t ? S.t.done.filter((d) => d.st === 'pend').length + S.t.redeem.filter((r) => r.st === 'pedido').length : 0);
+const shopCount = () => ((S.lists.shopping || []).filter((i) => i.status === 'needs_action').length);
+const shopThreshold = () => (S.cfg && S.cfg.shopAlert != null) ? S.cfg.shopAlert : 10;
+const notesCount = () => (S.board || []).length;
 
 function avatar(k, size = 96) {
   const fs = Math.round(size * (k.emoji ? 0.55 : 0.44));

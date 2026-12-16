@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -44,6 +44,7 @@ const SVG = {
   list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>',
   cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   tv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></svg>',
+  music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
   timer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg>',
@@ -85,6 +86,7 @@ const S = {
   t: null, kid: null, kidSlot: null, tf: null,
   rain: { day: {}, hour: {} }, geo: null, vacRel: {},
   confirm: null, runs: {}, calView: 'lista', calMonth: null, calDay: null, monthEvents: [], monthKey: '',
+  music: { station: null, title: '', playing: false, lastRef: null }, musicEdit: false,
 };
 
 /* ================================================================ arranque */
@@ -113,6 +115,7 @@ async function boot() {
     for (const k of Object.keys(auto)) if (!(k in S.cfg.plano)) S.cfg.plano[k] = auto[k];
     S.view = 'main';
   }
+  if (S.cfg && !S.cfg.stations) { S.cfg.stations = defaultStations(); S.cfg.musicVol = 60; saveCfg(false); }
   render();
   refreshAll();
 }
@@ -126,6 +129,7 @@ function autoConfig() {
     v: 1,
     family: 'Nuestra casa',
     pinHash: null,
+    stations: defaultStations(), musicVol: 60,
     calendars: ha.entities('calendar').map((e) => e.entity_id),
     shopping, pendientes: pend,
     weather: (ha.entities('weather')[0] || {}).entity_id || '',
@@ -415,6 +419,7 @@ function render() {
   $app.innerHTML = h;
   renderLayer();
   tickClock();
+  placeMusic();
 }
 const isTyping = () => { const a = document.activeElement; return a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) && a.type !== 'checkbox' && ($app.contains(a) || $layer.contains(a)); };
 document.addEventListener('focusout', () => setTimeout(() => { if (renderQueued) render(); }, 50));
@@ -449,7 +454,7 @@ function header() {
 }
 
 function nav() {
-  const it = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map], ['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['teles', 'Teles', SVG.tv]];
+  const it = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map], ['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['musica', 'Música', SVG.music], ['teles', 'Teles', SVG.tv]];
   return `<nav class="nav">${it.map(([id, l, ic]) => `<button class="${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${ic}<span>${l}</span>${id === 'tareas' && pendApprovals() ? `<em class="bdg">${pendApprovals()}</em>` : ''}</button>`).join('')}</nav>`;
 }
 
@@ -459,6 +464,7 @@ function viewTab() {
     case 'listas': return viewListas();
     case 'calendario': return viewCalendario();
     case 'teles': return viewTeles();
+    case 'musica': return viewMusica();
     case 'ajustes': return viewAjustes();
     case 'tareas': return viewTareas();
     case 'tareas-ajustes': return S.tf ? viewTareasAjustes() : viewTareas();
@@ -833,6 +839,8 @@ function renderLayer() {
         <div class="row2"><label class="field">Día<input type="date" data-ef="date" value="${esc(f.date)}"></label><label class="field">Hora<input type="time" data-ef="time" value="${esc(f.time)}"></label><label class="field">Dura (min)<input data-ef="dur" inputmode="numeric" value="${esc(f.dur)}"></label></div>
         <label class="checks"><label><input type="checkbox" data-ef="allDay" ${f.allDay ? 'checked' : ''}>Todo el día</label></label>
         <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="ev-save">Guardar</button></div>`;
+    } else if (m.type === 'music-save') {
+      body = musicModal(m);
     } else if (m.type === 'pump-on') {
       const f = m.f;
       body = `<h2>Prender ${esc(pumpLabel(m.id))}</h2>
@@ -880,6 +888,7 @@ function renderLayer() {
     sc2.scrollLeft = cx * sc2.scrollWidth - sc2.clientWidth / 2;
     sc2.scrollTop = cy * sc2.scrollHeight - sc2.clientHeight / 2;
   }
+  placeMusic();
 }
 function planoZoomHtml(m) {
   const z = m.zoom || 1;
@@ -1076,6 +1085,25 @@ const A = {
   },
   'tm-go'() { const f = S.modal.f; const min = f.h * 60 + f.m + f.s / 60; if (min <= 0) return; startTimer(min, (f.label || '').trim() || fmtDur(min)); toast('Temporizador: ' + fmtDur(min)); },
   'weather-open'() { S.modal = { type: 'weather' }; renderLayer(); },
+  'music-play'(ds) { const st = (S.cfg.stations || []).find((x) => x.id === ds.id); if (st) playStation(st); },
+  'music-toggle'() { musicToggle(); },
+  'music-stop'() { musicStop(); },
+  'music-open'() { S.view = 'main'; S.tab = 'musica'; render(); },
+  'music-edit'() { S.musicEdit = !S.musicEdit; render(); },
+  'music-del'(ds) {
+    S.cfg.stations = (S.cfg.stations || []).filter((x) => x.id !== ds.id);
+    if (S.music.station === ds.id) musicStop(); else { saveCfg(false); render(); }
+    saveCfg(false);
+  },
+  'music-save'() { S.modal = { type: 'music-save', f: { name: '', emoji: '🎵', ref: S.music.lastRef } }; renderLayer(); },
+  'ms-ok'() {
+    const f = S.modal.f; if (!f.ref) { S.modal = null; renderLayer(); return; }
+    if (!(f.name || '').trim()) { toast('Poné un nombre', true); return; }
+    const st = { id: uid(), name: f.name.trim(), emoji: (f.emoji || '🎵').trim().slice(0, 4), kind: f.ref.kind, ref: f.ref.ref };
+    S.cfg.stations = S.cfg.stations || []; S.cfg.stations.push(st);
+    S.music.station = st.id; S.music.title = (st.emoji ? st.emoji + ' ' : '') + st.name;
+    S.modal = null; saveCfg(false); render(); toast('Estación guardada');
+  },
   'timer-start'(ds) { startTimer(+ds.m); toast(`Temporizador: ${ds.m} min`); },
   'timer-add'(ds) { if (S.timer) S.timer.end += (+ds.m) * 60000; tickClock(); },
   'timer-stop'() { S.timer = null; S.modal = null; render(); },
@@ -1608,6 +1636,150 @@ Object.assign(A, {
   're-del'() { S.tf.rewards = S.tf.rewards.filter((x) => x.id !== S.modal.id); S.modal = null; render(); },
 });
 
+/* ================================================================ música (YouTube) */
+const MVOL_KEY = 'musicVol';
+function defaultStations() {
+  return [
+    { id: uid(), name: 'Lofi · estudio', emoji: '🎧', kind: 'video', ref: 'jfKfPfyJRdk' },
+    { id: uid(), name: 'Synthwave · relax', emoji: '🌌', kind: 'video', ref: '4xDzrJKXOOY' },
+  ];
+}
+function parseYouTube(url) {
+  url = (url || '').trim();
+  if (!url) return null;
+  const list = url.match(/[?&]list=([A-Za-z0-9_-]+)/);
+  if (list) return { kind: 'playlist', ref: list[1] };
+  if (/^(PL|UU|LL|FL|OL|RD)[A-Za-z0-9_-]{10,}$/.test(url)) return { kind: 'playlist', ref: url };
+  const vid = url.match(/(?:v=|youtu\.be\/|\/embed\/|\/shorts\/|\/live\/)([A-Za-z0-9_-]{11})/);
+  if (vid) return { kind: 'video', ref: vid[1] };
+  if (/^[A-Za-z0-9_-]{11}$/.test(url)) return { kind: 'video', ref: url };
+  return null;
+}
+const musicVol = () => (S.cfg && S.cfg[MVOL_KEY] != null) ? S.cfg[MVOL_KEY] : 60;
+
+let ytPlayer = null, ytReady = false, ytStarted = false, ytPending = null;
+function ytLoad() {
+  if (ytStarted) return;
+  ytStarted = true;
+  let host = document.getElementById('ythost');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'ythost';
+    host.className = 'hidden';
+    host.innerHTML = '<div id="ytbar"><b id="ytname"></b><span class="grow"></span><button class="ytb" data-act="music-open" aria-label="Abrir música">▢</button><button class="ytb" data-act="music-stop" aria-label="Cerrar música">✕</button></div><div id="ytslot"><div id="ytframe"></div></div>';
+    document.body.appendChild(host);
+  }
+  window.onYouTubeIframeAPIReady = function () {
+    ytPlayer = new YT.Player('ytframe', {
+      width: '100%', height: '100%',
+      playerVars: { autoplay: 1, playsinline: 1, rel: 0, modestbranding: 1 },
+      events: {
+        onReady: () => {
+          ytReady = true;
+          try { ytPlayer.setVolume(musicVol()); } catch {}
+          if (ytPending) { const p = ytPending; ytPending = null; ytPlayRef(p.kind, p.ref); }
+        },
+        onStateChange: (e) => {
+          const playing = e.data === YT.PlayerState.PLAYING || e.data === YT.PlayerState.BUFFERING;
+          if (playing !== S.music.playing) { S.music.playing = playing; if (S.view === 'main') render(); }
+          placeMusic();
+        },
+        onError: () => toast('YouTube no pudo reproducir eso (puede estar bloqueado para insertar)', true),
+      },
+    });
+  };
+  const s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(s);
+}
+function ytPlayRef(kind, ref) {
+  ytLoad();
+  if (!ytReady || !ytPlayer) { ytPending = { kind, ref }; return; }
+  try {
+    if (kind === 'playlist') ytPlayer.loadPlaylist({ list: ref, listType: 'playlist', index: 0 });
+    else ytPlayer.loadVideoById(ref);
+    ytPlayer.setVolume(musicVol());
+  } catch (e) { toast('No se pudo reproducir', true); }
+}
+function playStation(st) {
+  S.music.station = st.id;
+  S.music.title = (st.emoji ? st.emoji + ' ' : '') + st.name;
+  S.music.lastRef = { kind: st.kind, ref: st.ref };
+  S.music.playing = true;
+  ytPlayRef(st.kind, st.ref);
+  render();
+}
+function musicStop() {
+  try { ytPlayer && ytPlayer.stopVideo(); } catch {}
+  ytPending = null;
+  S.music = { station: null, title: '', playing: false, lastRef: null };
+  render();
+}
+function musicToggle() {
+  if (!ytPlayer) return;
+  try {
+    const st = ytPlayer.getPlayerState();
+    if (st === YT.PlayerState.PLAYING || st === YT.PlayerState.BUFFERING) ytPlayer.pauseVideo();
+    else ytPlayer.playVideo();
+  } catch {}
+}
+function placeMusic() {
+  const host = document.getElementById('ythost');
+  if (!host) return;
+  const onTab = S.view === 'main' && S.tab === 'musica';
+  const live = !!(S.music.station || S.music.lastRef);
+  const stage = onTab && live ? document.getElementById('music-stage') : null;
+  if (stage) {
+    const r = stage.getBoundingClientRect();
+    host.className = 'full';
+    host.style.cssText = `left:${Math.round(r.left)}px;top:${Math.round(r.top)}px;width:${Math.round(r.width)}px;height:${Math.round(r.height)}px;`;
+    const nm = document.getElementById('ytname'); if (nm) nm.textContent = '';
+  } else if (live && S.music.playing) {
+    host.className = 'mini';
+    host.style.cssText = '';
+    const nm = document.getElementById('ytname'); if (nm) nm.textContent = S.music.title || 'Música';
+  } else {
+    host.className = 'hidden';
+    host.style.cssText = '';
+  }
+}
+window.addEventListener('resize', placeMusic);
+
+function viewMusica() {
+  ytLoad();
+  const sts = S.cfg.stations || [];
+  const cur = sts.find((s) => s.id === S.music.station);
+  const live = !!(S.music.station || S.music.lastRef);
+  const vol = musicVol();
+  const tiles = sts.length ? sts.map((s) => `<button class="mstation${s.id === S.music.station ? ' on' : ''}" data-act="music-play" data-id="${s.id}">
+      <span class="me">${esc(s.emoji || '🎵')}</span><span class="mn">${esc(s.name)}</span>
+      ${S.musicEdit ? `<span class="mx" data-act="music-del" data-id="${s.id}" aria-label="Borrar">✕</span>` : ''}
+    </button>`).join('') : '<div class="empty">Todavía no hay estaciones.<br>Pegá un link de YouTube abajo y guardalo.</div>';
+  return `<div class="musica">
+    <section class="card mplayer">
+      <div class="card-h"><h2>Música</h2>${live ? `<span class="muted" style="font-weight:800">${esc(S.music.title || '')}</span>` : '<span>YouTube en la tablet</span>'}</div>
+      <div id="music-stage" class="mstage">${live ? '' : '<div class="mstage-empty"><span class="big">🎵</span><span>Elegí una estación o pegá un link de YouTube</span></div>'}</div>
+      <div class="mctrl">
+        <button class="btn ${live ? '' : 'ghost'}" ${live ? '' : 'disabled'} data-act="music-toggle">⏯ Pausa / seguir</button>
+        <button class="btn ghost" ${live ? '' : 'disabled'} data-act="music-stop">■ Parar</button>
+        <div class="mvol"><span>🔉</span><input type="range" min="0" max="100" value="${vol}" data-vol aria-label="Volumen"><span>🔊</span></div>
+      </div>
+    </section>
+    <section class="card mstations">
+      <div class="card-h"><h2>Estaciones</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="music-edit">${S.musicEdit ? 'Listo' : 'Editar'}</button></div>
+      <div class="mgrid2">${tiles}</div>
+      <form class="add" data-form="music-add"><input name="t" placeholder="Pegá un link de YouTube (video o lista)…" autocomplete="off"><button class="btn" type="submit">Reproducir</button></form>
+      ${S.music.lastRef && !cur ? '<button class="btn ghost" data-act="music-save">★ Guardar lo que suena como estación</button>' : ''}
+    </section>
+  </div>`;
+}
+function musicModal(m) {
+  const f = m.f;
+  return `<h2>Guardar estación</h2>
+    <div class="row2"><label class="field" style="flex:0 0 90px">Ícono<input data-mf="emoji" value="${esc(f.emoji)}" style="font-size:24px;text-align:center"></label><label class="field">Nombre<input data-mf="name" value="${esc(f.name)}" placeholder="Ej: Cumbia, Rock nacional, Para los chicos"></label></div>
+    <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="ms-ok">Guardar</button></div>`;
+}
+
 /* ================================================================ eventos */
 document.addEventListener('pointerdown', () => { S.lastTouch = Date.now(); }, true);
 document.addEventListener('click', (e) => {
@@ -1617,6 +1789,15 @@ document.addEventListener('click', (e) => {
   if (fn) { e.preventDefault(); fn(el.dataset, el, e); }
 });
 document.addEventListener('submit', async (e) => {
+  const mf = e.target.closest('form[data-form="music-add"]');
+  if (mf) {
+    e.preventDefault();
+    const inp = mf.querySelector('input'); const pr = parseYouTube(inp.value);
+    if (!pr) { toast('No reconocí ese link de YouTube', true); return; }
+    S.music.station = null; S.music.lastRef = pr; S.music.title = pr.kind === 'playlist' ? 'Lista de YouTube' : 'Video de YouTube'; S.music.playing = true;
+    inp.value = ''; inp.blur(); ytPlayRef(pr.kind, pr.ref); render();
+    return;
+  }
   const f = e.target.closest('form[data-form="add"]');
   if (!f) return;
   e.preventDefault();
@@ -1633,6 +1814,7 @@ document.addEventListener('submit', async (e) => {
 });
 document.addEventListener('input', (e) => {
   const el = e.target;
+  if (el.dataset.vol !== undefined) { S.cfg[MVOL_KEY] = +el.value; if (ytPlayer) try { ytPlayer.setVolume(+el.value); } catch {} }
   if (S.form) {
     if (el.dataset.f !== undefined) S.form[el.dataset.f] = el.value;
     if (el.dataset.fp !== undefined) S.form.plano[el.dataset.fp] = el.value;
@@ -1645,6 +1827,7 @@ document.addEventListener('input', (e) => {
   if (S.tf && el.dataset.tk !== undefined) S.tf.kids[+el.dataset.tk][el.dataset.k] = el.value;
 });
 document.addEventListener('change', (e) => {
+  if (e.target.dataset.vol !== undefined) saveCfg(false);
   if (S.tf && e.target.dataset.tkc !== undefined) { S.tf.kids[+e.target.dataset.tkc][e.target.dataset.k] = e.target.checked; }
   if (S.tf && e.target.dataset.tfc !== undefined) { S.tf[e.target.dataset.tfc] = e.target.checked; }
   const el = e.target;

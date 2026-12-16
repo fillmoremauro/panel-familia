@@ -434,3 +434,34 @@ nav.nav svg{width:23px;height:23px}
 .tval{min-width:54px}
 .tset2 .tval+.iconbtn{margin-right:10px}
 .tset2 .tval+.iconbtn:last-child{margin-right:0}
+/* Música (YouTube) */
+.musica{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;height:100%}
+.mplayer{min-height:0;gap:12px}
+.mstage{flex:1;min-height:0;border-radius:18px;background:#0a0c10;border:1px solid var(--line);display:grid;place-items:center;overflow:hidden}
+.mstage-empty{display:flex;flex-direction:column;align-items:center;gap:10px;color:var(--muted);font-weight:700;text-align:center;padding:20px}
+.mstage-empty .big{font-size:60px}
+.mctrl{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mctrl .btn{min-height:50px}
+.mvol{display:flex;align-items:center;gap:8px;flex:1;min-width:170px}
+.mvol input[type=range]{flex:1;accent-color:var(--primary);height:6px}
+.mstations{min-height:0;gap:10px}
+.mgrid2{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;overflow:auto;min-height:0;scrollbar-width:thin;scrollbar-color:#2A2E38 transparent}
+.mstation{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:98px;border-radius:18px;background:var(--card-2);border:1px solid var(--line);color:var(--ink);padding:10px;transition:transform .1s}
+.mstation:active{transform:scale(.97)}
+.mstation.on{border-color:var(--primary);background:rgba(124,140,255,.14)}
+.mstation .me{font-size:34px;line-height:1}
+.mstation .mn{font-size:14px;font-weight:800;text-align:center;line-height:1.15}
+.mstation .mx{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:8px;background:var(--bad-soft);color:#FCA5A5;display:grid;place-items:center;font-size:13px}
+#ythost{position:fixed;z-index:30;border-radius:18px;overflow:hidden;background:#000;box-shadow:0 20px 60px rgba(0,0,0,.6)}
+#ythost.hidden{left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none}
+#ythost #ytbar{display:flex;align-items:center;gap:8px;padding:8px 10px;background:#14171E;color:var(--ink);font-weight:800;font-size:13px}
+#ythost #ytbar b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ythost #ytbar .grow{flex:1}
+#ythost .ytb{width:30px;height:30px;border-radius:9px;background:rgba(255,255,255,.08);color:#fff;font-size:14px;flex:none}
+#ythost.full #ytbar{display:none}
+#ythost #ytslot{position:relative;width:100%}
+#ythost.full #ytslot{height:100%}
+#ythost.mini{left:auto;right:18px;bottom:88px;width:260px;height:auto}
+#ythost.mini #ytslot{height:146px}
+#ythost iframe,#ythost #ytframe{width:100%;height:100%;border:0;display:block}
+@media (max-width:900px){.musica{grid-template-columns:1fr;height:auto}.mstage{min-height:240px}#ythost.mini{right:10px;bottom:84px;width:200px}#ythost.mini #ytslot{height:112px}}

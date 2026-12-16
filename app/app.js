@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -84,6 +84,7 @@ const S = {
   camTick: Date.now(),
   t: null, kid: null, kidSlot: null, tf: null,
   rain: { day: {}, hour: {} }, geo: null, vacRel: {},
+  confirm: null, runs: {}, calView: 'lista', calMonth: null, calDay: null, monthEvents: [], monthKey: '',
 };
 
 /* ================================================================ arranque */
@@ -100,6 +101,7 @@ async function boot() {
     S.cfg = await ha.getUserData(CFG_KEY);
   } catch { S.cfg = null; }
   await tLoad();
+  try { S.runs = (await ha.getUserData(RUNS_KEY)) || {}; } catch { S.runs = {}; }
   if (!S.cfg) {
     S.cfg = autoConfig();
     await saveCfg(false);
@@ -149,11 +151,34 @@ async function saveCfg(toastOk = true) {
 /* ================================================================ datos */
 async function refreshAll() { await Promise.allSettled([refreshEvents(), refreshLists(), refreshWeather()]); render(); }
 
+async function fetchEvents(start, end) {
+  const cals = (S.cfg.calendars || []).filter((c) => ha.states[c]);
+  if (!cals.length) return [];
+  const r = await ha.callService('calendar', 'get_events', { start_date_time: localISO(start), end_date_time: localISO(end) }, { entity_id: cals }, true);
+  const resp = (r && r.response) || {};
+  const out = [];
+  cals.forEach((cal, i) => {
+    for (const ev of ((resp[cal] || {}).events || [])) {
+      const s = parseHADate(ev.start), e = parseHADate(ev.end);
+      out.push({ cal, color: CAL_COLORS[i % CAL_COLORS.length], summary: ev.summary || '(sin título)', start: s, end: e, allDay: /^\d{4}-\d{2}-\d{2}$/.test(ev.start), location: ev.location || '' });
+    }
+  });
+  return out.sort((a, b) => a.start - b.start);
+}
+function monthGridStart(m) { const d = new Date(m.getFullYear(), m.getMonth(), 1); return addDays(d, -((d.getDay() + 6) % 7)); }
+async function refreshMonth(force) {
+  if (!S.calMonth) { const n = new Date(); S.calMonth = new Date(n.getFullYear(), n.getMonth(), 1); }
+  const key = ymd(S.calMonth);
+  if (!force && S.monthKey === key) return;
+  const gs = monthGridStart(S.calMonth);
+  try { S.monthEvents = await fetchEvents(gs, addDays(gs, 42)); S.monthKey = key; } catch (e) { console.warn('mes', e); }
+}
 async function refreshEvents() {
   const cals = (S.cfg.calendars || []).filter((c) => ha.states[c]);
   if (!cals.length) { S.events = []; S.eventsLoaded = true; return; }
   const start = startOfDay(new Date());
   const end = addDays(start, 15);
+  if (S.calView === 'mes') refreshMonth(true).then(() => { if (S.tab === 'calendario') render(); });
   try {
     const r = await ha.callService('calendar', 'get_events', { start_date_time: localISO(start), end_date_time: localISO(end) }, { entity_id: cals }, true);
     const resp = (r && r.response) || {};
@@ -254,9 +279,57 @@ function tapPunto(id) {
   const back = S.modal && S.modal.type === 'plano' ? S.modal : null;
   if (p.kind === 'camera') { S.modal = { type: 'camera', ent, back }; renderLayer(); return; }
   if (p.kind === 'vacuum') { openVac(ent, back); return; }
+  if (p.kind === 'pump') {
+    if (puntoState(id) === 'on') { S.modal = { type: 'pump', id, back }; renderLayer(); return; }
+    const ask = () => { S.modal = { type: 'pump-on', id, back, f: { min: pumpPresets(id)[2] } }; renderLayer(); };
+    if (p.protected) requirePin(ask, `${p.label}: prender`); else ask();
+    return;
+  }
   const go = () => setEntity(ent);
   if (p.protected) requirePin(go, `${p.label}: ${puntoState(id) === 'on' ? 'apagar' : 'prender'}`); else go();
 }
+/* ---------------- bombas con temporizador obligatorio */
+const RUNS_KEY = 'centro_familiar_runs';
+const pumpPresets = (id) => id === 'filtro' ? [30, 60, 120, 180, 240, 360] : [5, 10, 15, 20, 30, 45, 60];
+const saveRuns = () => ha.setUserData(RUNS_KEY, S.runs).catch(() => {});
+const pumpLabel = (id) => (PLANO_PUNTOS.find((x) => x.id === id) || {}).label || id;
+function guardMinF(f, id) { const g = f.pumpGuard || {}; return g[id] != null ? g[id] : (id === 'bomba' ? 30 : 0); }
+function guardMin(id) { const g = (S.cfg.pumpGuard || {}); return g[id] != null ? g[id] : (id === 'bomba' ? 30 : 0); }
+async function pumpStart(id, min) {
+  const ent = puntoEntity(id); if (!ent) return;
+  S.runs[id] = { ent, end: Date.now() + min * 60000, min, start: Date.now() };
+  saveRuns();
+  await setEntity(ent, true);
+  toast(`${pumpLabel(id)}: se apaga sola en ${fmtDur(min)}`);
+}
+async function pumpStop(id, why) {
+  const r = S.runs[id]; const ent = (r && r.ent) || puntoEntity(id);
+  delete S.runs[id]; saveRuns();
+  if (ent && ha.states[ent] && ha.states[ent].state === 'on') await setEntity(ent, false);
+  if (why === 'fin') {
+    S.alarmMsg = { title: `💧 Se apagó: ${pumpLabel(id)}`, label: `Pasaron ${fmtDur(r ? r.min : 0)}.${id === 'bomba' ? ' Revisá el tanque.' : ''}` };
+    if (!S.alarm) { S.alarm = true; S.saver = false; alarmInt = setInterval(beep, 900); beep(); }
+    try { navigator.vibrate && navigator.vibrate([400, 200, 400]); } catch {}
+    renderLayer();
+  }
+  render();
+}
+function pumpTick() {
+  if (!ha.connected || !S.cfg) return;
+  for (const p of PLANO_PUNTOS.filter((x) => x.kind === 'pump')) {
+    const ent = puntoEntity(p.id), st = ent && ha.states[ent];
+    const r = S.runs[p.id];
+    if (!st) continue;
+    if (r && st.state === 'off' && Date.now() - (r.start || 0) > 15000) { delete S.runs[p.id]; saveRuns(); render(); continue; }
+    if (r && Date.now() >= r.end) { pumpStop(p.id, 'fin'); continue; }
+    if (!r && st.state === 'on' && guardMin(p.id) > 0) {
+      S.runs[p.id] = { ent, end: Date.now() + guardMin(p.id) * 60000, min: guardMin(p.id), start: Date.now(), ext: true };
+      saveRuns(); render();
+      toast(`${p.label} se prendió desde otro lado: se apaga sola en ${fmtDur(guardMin(p.id))}`);
+    }
+  }
+}
+setInterval(pumpTick, 1000);
 async function runScene(i) {
   const sc = S.cfg.scenes[i];
   for (const [pid, on] of sc.actions) { const ent = puntoEntity(pid); if (ent && ha.states[ent]) await setEntity(ent, on); }
@@ -288,7 +361,8 @@ function startTimer(min, label) {
   S.modal = null; render();
 }
 function timerLeft() { return S.timer ? Math.max(0, S.timer.end - Date.now()) : 0; }
-function fmtLeft(ms) { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${pad2(s % 60)}`; }
+function fmtLeft(ms) { const s = Math.ceil(ms / 1000); const h = Math.floor(s / 3600); return h ? `${h}:${pad2(Math.floor((s % 3600) / 60))}:${pad2(s % 60)}` : `${Math.floor(s / 60)}:${pad2(s % 60)}`; }
+function fmtDur(min) { const t = Math.round(min * 60); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60; return [h && `${h} h`, m && `${m} min`, sec && `${sec} seg`].filter(Boolean).join(' ') || '0 min'; }
 
 /* ================================================================ protector de pantalla */
 setInterval(() => {
@@ -324,6 +398,7 @@ setInterval(() => {
 }, 1000);
 function tickClock() {
   const n = new Date();
+  document.querySelectorAll('[data-run]').forEach((el) => { const r = S.runs[el.dataset.run]; if (r) el.textContent = fmtLeft(r.end - Date.now()); });
   document.querySelectorAll('[data-clock]').forEach((el) => { el.textContent = hhmm(n); });
   document.querySelectorAll('[data-timer]').forEach((el) => { el.textContent = fmtLeft(timerLeft()); });
 }
@@ -368,7 +443,6 @@ function header() {
     <div class="date"><b>${esc(cap(n.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}</b><span class="muted small" style="font-weight:700"><i data-conn class="dot${ha.connected ? '' : ' off'}" style="display:inline-block;margin-right:6px"></i>${esc(S.cfg.family)}</span></div>
     <div class="grow"></div>
     ${tchip}
-    <button class="iconbtn" data-act="timer-open" aria-label="Temporizador">${SVG.timer}</button>
     ${wchip}
     <button class="iconbtn" data-act="settings" aria-label="Ajustes">${SVG.gear}</button>
   </header>`;
@@ -462,7 +536,7 @@ function viewInicio() {
   </div>`;
 }
 function casaMini() {
-  const tl = (p) => { const st = puntoState(p.id); return `<button class="tile sm ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}"><span class="lbl">${esc(p.label)}${p.protected ? ' 🔒' : ''}</span><span class="st">${st === 'on' ? 'ON' : st === 'na' ? '—' : 'OFF'}</span></button>`; };
+  const tl = (p) => { const st = puntoState(p.id); return `<button class="tile sm ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}"><span class="lbl">${esc(p.label)}${p.protected ? ' 🔒' : ''}</span><span class="st"${p.kind === 'pump' && st === 'on' && S.runs[p.id] ? ` data-run="${p.id}"` : ''}>${p.kind === 'pump' && st === 'on' && S.runs[p.id] ? fmtLeft(S.runs[p.id].end - Date.now()) : st === 'on' ? 'ON' : st === 'na' ? '—' : 'OFF'}</span></button>`; };
   const vac = puntoEntity('martita') && ha.states[puntoEntity('martita')];
   const vt = vac ? `<button class="tile sm vacuum${vac.state === 'cleaning' ? ' on' : ''}" data-act="vac-open"><span class="lbl">Martita</span><span class="st">${vac.state === 'cleaning' ? 'LIMPIANDO' : esc(vacText(vac).split(' · ')[0].toUpperCase())}</span></button>` : '';
   return `<section class="card cmini">
@@ -560,7 +634,7 @@ function viewListas() {
 function viewCasa() {
   const tile = (p) => {
     const st = puntoState(p.id);
-    return `<button class="tile sm ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}"><span class="lbl">${esc(p.label)}${p.protected ? ' 🔒' : ''}</span><span class="st">${st === 'on' ? 'ON' : st === 'na' ? puntoMissing(p.id) : 'OFF'}</span></button>`;
+    return `<button class="tile sm ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}"><span class="lbl">${esc(p.label)}${p.protected ? ' 🔒' : ''}</span><span class="st"${p.kind === 'pump' && st === 'on' && S.runs[p.id] ? ` data-run="${p.id}"` : ''}>${p.kind === 'pump' && st === 'on' && S.runs[p.id] ? fmtLeft(S.runs[p.id].end - Date.now()) : st === 'on' ? 'ON' : st === 'na' ? puntoMissing(p.id) : 'OFF'}</span></button>`;
   };
   const lights = PLANO_PUNTOS.filter((p) => p.kind === 'light');
   const pumps = PLANO_PUNTOS.filter((p) => p.kind === 'pump');
@@ -590,6 +664,9 @@ function camUrl(ent) { const s = ha.states[ent]; if (!s) return ''; return `/api
 
 /* ---------------- calendario */
 function viewCalendario() {
+  const legend = (S.cfg.calendars || []).filter((c) => ha.states[c]).map((c, i) => `<span class="chip" style="padding:5px 12px;font-size:13px"><i class="dot" style="background:${CAL_COLORS[i % CAL_COLORS.length]}"></i>${esc(fname(c))}</span>`).join(' ');
+  const seg = `<div class="seg" style="width:240px"><button class="${S.calView !== 'mes' ? 'on' : ''}" data-act="cal-view" data-v="lista">Lista</button><button class="${S.calView === 'mes' ? 'on' : ''}" data-act="cal-view" data-v="mes">Mes</button></div>`;
+  if (S.calView === 'mes') return viewMes(seg, legend);
   const today = startOfDay(new Date());
   let h = '';
   for (let i = 0; i < 14; i++) {
@@ -599,12 +676,46 @@ function viewCalendario() {
     const label = i === 0 ? 'Hoy' : i === 1 ? 'Mañana' : cap(d.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' }));
     h += `<div class="day"><h3>${esc(label)}</h3>${evs.length ? evs.map((e) => eventRow(e, new Date(), false)).join('') : '<div class="muted small" style="font-weight:700;padding:4px 10px">Nada</div>'}</div>`;
   }
-  const legend = (S.cfg.calendars || []).filter((c) => ha.states[c]).map((c, i) => `<span class="chip" style="padding:5px 12px;font-size:13px"><i class="dot" style="background:${CAL_COLORS[i % CAL_COLORS.length]}"></i>${esc(fname(c))}</span>`).join(' ');
   return `<section class="card scroll" style="height:100%">
-    <div class="card-h"><h2>Próximas dos semanas</h2><button class="btn sm" data-act="ev-new">+ Nuevo evento</button></div>
+    <div class="card-h"><h2>Próximas dos semanas</h2><div style="display:flex;gap:10px;align-items:center">${seg}<button class="btn sm" data-act="ev-new">+ Nuevo evento</button></div></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">${legend}</div>
     ${S.eventsLoaded ? h : '<div class="empty">Cargando…</div>'}
   </section>`;
+}
+function viewMes(seg, legend) {
+  if (!S.calMonth) { const n = new Date(); S.calMonth = new Date(n.getFullYear(), n.getMonth(), 1); }
+  if (S.monthKey !== ymd(S.calMonth)) refreshMonth().then(() => { if (S.tab === 'calendario') render(); });
+  const gs = monthGridStart(S.calMonth), today = startOfDay(new Date());
+  const sel = S.calDay ? startOfDay(S.calDay) : today;
+  const ready = S.monthKey === ymd(S.calMonth);
+  const cells = [];
+  const weeks = Math.ceil(((S.calMonth.getDay() + 6) % 7 + new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() + 1, 0).getDate()) / 7);
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = addDays(gs, i), n = addDays(d, 1);
+    const evs = ready ? S.monthEvents.filter((e) => e.start < n && e.end > d) : [];
+    const other = d.getMonth() !== S.calMonth.getMonth();
+    cells.push(`<button class="mcell${other ? ' other' : ''}${+d === +today ? ' today' : ''}${+d === +sel ? ' sel' : ''}" data-act="cal-day" data-d="${ymd(d)}">
+      <span class="mn">${d.getDate()}</span>
+      ${evs.slice(0, 3).map((e) => `<span class="mev" style="--c:${e.color}">${e.allDay ? '' : `<b>${hhmm(e.start)}</b> `}${esc(e.summary)}</span>`).join('')}
+      ${evs.length > 3 ? `<span class="mmore">+${evs.length - 3} más</span>` : ''}
+    </button>`);
+  }
+  const dn = addDays(sel, 1);
+  const dayEvs = ready ? S.monthEvents.filter((e) => e.start < dn && e.end > sel) : [];
+  const title = cap(S.calMonth.toLocaleDateString('es-AR', { month: 'long', year: 'numeric' }));
+  return `<div class="mes">
+    <section class="card mgrid-card">
+      <div class="card-h"><div style="display:flex;align-items:center;gap:8px"><button class="iconbtn" data-act="cal-month" data-d="-1" aria-label="Mes anterior">‹</button><h2 style="min-width:190px;text-align:center">${esc(title)}</h2><button class="iconbtn" data-act="cal-month" data-d="1" aria-label="Mes siguiente">›</button><button class="btn sm ghost" data-act="cal-month" data-d="0">Hoy</button></div>${seg}</div>
+      <div class="mhead">${['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'].map((x) => `<span>${x}</span>`).join('')}</div>
+      <div class="mgrid" style="grid-template-rows:repeat(${weeks},minmax(0,1fr))">${cells.join('')}</div>
+    </section>
+    <section class="card scroll">
+      <div class="card-h"><h2>${esc(cap(sel.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}</h2></div>
+      ${!ready ? '<div class="empty">Cargando…</div>' : dayEvs.length ? dayEvs.map((e) => eventRow(e, new Date(), false)).join('') : '<div class="empty">Nada este día</div>'}
+      <button class="btn" data-act="ev-new" data-date="${ymd(sel)}">+ Evento este día</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:auto">${legend}</div>
+    </section>
+  </div>`;
 }
 
 /* ---------------- teles */
@@ -644,6 +755,7 @@ function viewAjustes() {
       <div class="card-h"><h2>General</h2><span>v${VERSION}</span></div>
       <label class="field">Nombre de la casa<input data-f="family" value="${esc(f.family)}"></label>
       <label class="field">Protector de pantalla (minutos sin tocar, 0 = nunca)<input data-f="saverMin" inputmode="numeric" value="${esc(f.saverMin)}"></label>
+      <div class="row2"><label class="field">Bomba de agua: si la prenden desde otro lado, apagar a los (min, 0 = no)<input data-fg="bomba" inputmode="numeric" value="${esc(guardMinF(f, 'bomba'))}"></label><label class="field">Filtro pileta: ídem (min, 0 = no)<input data-fg="filtro" inputmode="numeric" value="${esc(guardMinF(f, 'filtro'))}"></label></div>
       <label class="field">Lista de compras<select data-f="shopping">${opts('todo', f.shopping)}</select></label>
       <label class="field">Pendientes de la casa<select data-f="pendientes">${opts('todo', f.pendientes)}</select></label>
       <label class="field">Clima<select data-f="weather">${opts('weather', f.weather)}</select></label>
@@ -699,7 +811,14 @@ function renderLayer() {
     } else if (m.type === 'timer') {
       body = `<h2>Temporizador</h2>
         ${S.timer ? `<div class="chip" style="justify-content:center;font-size:44px;font-weight:300;background:var(--amber-soft);color:var(--amber)"><span data-timer>${fmtLeft(timerLeft())}</span></div><div class="row2"><button class="btn ghost" data-act="timer-add" data-m="1">+1 min</button><button class="btn bad" data-act="timer-stop">Cancelar</button></div>` : ''}
-        <div class="presets">${[1, 3, 5, 10, 12, 15, 20, 30, 45].map((n) => `<button data-act="timer-start" data-m="${n}">${n} min</button>`).join('')}</div>
+        <div class="field">Tiempo a medida<div class="tset2">
+          <button class="iconbtn" data-act="tm-step" data-k="h" data-d="-1">−</button><div class="tval"><b>${m.f.h}</b><small>horas</small></div><button class="iconbtn" data-act="tm-step" data-k="h" data-d="1">+</button>
+          <button class="iconbtn" data-act="tm-step" data-k="m" data-d="-1">−</button><div class="tval"><b>${pad2(m.f.m)}</b><small>min</small></div><button class="iconbtn" data-act="tm-step" data-k="m" data-d="1">+</button>
+          <button class="iconbtn" data-act="tm-step" data-k="s" data-d="-15">−</button><div class="tval"><b>${pad2(m.f.s)}</b><small>seg</small></div><button class="iconbtn" data-act="tm-step" data-k="s" data-d="15">+</button>
+        </div></div>
+        <div class="row2"><label class="field">Nombre (opcional)<input data-mf="label" value="${esc(m.f.label)}" placeholder="Ej: Fideos, horno"></label></div>
+        <button class="btn" data-act="tm-go" ${m.f.h + m.f.m + m.f.s ? '' : 'disabled'}>Empezar ${m.f.h ? m.f.h + ' h ' : ''}${m.f.m ? m.f.m + ' min ' : ''}${m.f.s ? m.f.s + ' seg' : ''}</button>
+        <div class="field">Rápidos<div class="presets">${[1, 3, 5, 10, 15, 20, 30, 45, 60].map((n) => `<button data-act="timer-start" data-m="${n}">${n} min</button>`).join('')}</div></div>
         <button class="btn ghost" data-act="close">Cerrar</button>`;
     } else if (m.type === 'camera') {
       body = `<h2>${esc(fname(m.ent))}</h2><img src="${camUrl(m.ent)}" alt="" style="width:100%;border-radius:16px;background:#000;min-height:200px"><button class="btn ghost" data-act="close">Cerrar</button>`;
@@ -714,6 +833,20 @@ function renderLayer() {
         <div class="row2"><label class="field">Día<input type="date" data-ef="date" value="${esc(f.date)}"></label><label class="field">Hora<input type="time" data-ef="time" value="${esc(f.time)}"></label><label class="field">Dura (min)<input data-ef="dur" inputmode="numeric" value="${esc(f.dur)}"></label></div>
         <label class="checks"><label><input type="checkbox" data-ef="allDay" ${f.allDay ? 'checked' : ''}>Todo el día</label></label>
         <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="ev-save">Guardar</button></div>`;
+    } else if (m.type === 'pump-on') {
+      const f = m.f;
+      body = `<h2>Prender ${esc(pumpLabel(m.id))}</h2>
+        <p class="muted" style="margin:0;font-weight:700">¿Por cuánto tiempo? Se apaga sola y suena una alarma al terminar.</p>
+        <div class="presets">${pumpPresets(m.id).map((n) => `<button class="${+f.min === n ? 'on' : ''}" data-act="pm-pick" data-m="${n}">${fmtDur(n)}</button>`).join('')}</div>
+        <div class="tset2" style="justify-content:center"><button class="iconbtn" data-act="pm-step" data-d="-5">−</button><div class="tval"><b>${esc(fmtDur(+f.min))}</b><small>a medida</small></div><button class="iconbtn" data-act="pm-step" data-d="5">+</button></div>
+        <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn ok" data-act="pm-go">Prender ${esc(fmtDur(+f.min))}</button></div>`;
+    } else if (m.type === 'pump') {
+      const r = S.runs[m.id];
+      body = `<h2>${esc(pumpLabel(m.id))}</h2>
+        <div class="chip" style="justify-content:center;font-size:44px;font-weight:300;background:rgba(56,198,244,.14);color:#38C6F4;border-color:rgba(56,198,244,.35)">${r ? `<span data-run="${m.id}">${fmtLeft(r.end - Date.now())}</span>` : 'Prendida'}</div>
+        <p class="muted" style="margin:0;font-weight:700;text-align:center">${r ? `Se apaga sola a las ${hhmm(new Date(r.end))}${r.ext ? ' (se prendió desde otro lado)' : ''}` : 'Sin temporizador'}</p>
+        <div class="row2"><button class="btn ghost" data-act="pm-add" data-m="5">+5 min</button><button class="btn ghost" data-act="pm-add" data-m="15">+15 min</button><button class="btn ghost" data-act="pm-add" data-m="60">+1 h</button></div>
+        <div class="row2"><button class="btn ghost" data-act="close">Cerrar</button><button class="btn bad" data-act="pm-off">Apagar ya</button></div>`;
     } else if (m.type === 'alarm-edit') {
       const f = m.f;
       body = `<h2>${m.isNew ? 'Nueva alarma' : 'Editar alarma'}</h2>
@@ -726,6 +859,7 @@ function renderLayer() {
     }
     h += m.type === 'plano' ? planoZoomHtml(m) : `<div class="overlay" data-act="overlay"><div class="modal">${body}</div></div>`;
   }
+  if (S.confirm) h += `<div class="overlay confirm"><div class="modal cf"><h2>${esc(S.confirm.title)}</h2>${S.confirm.text ? `<p class="muted" style="margin:0;font-weight:700">${esc(S.confirm.text)}</p>` : ''}<div class="row2"><button class="btn ghost" data-act="cf-no">No</button><button class="btn ${S.confirm.danger ? 'bad' : ''}" data-act="cf-yes">${esc(S.confirm.yes || 'Sí')}</button></div></div></div>`;
   if (S.saver) {
     const n = new Date();
     const w = S.cfg && S.cfg.weather && ha.states[S.cfg.weather];
@@ -733,9 +867,13 @@ function renderLayer() {
     h += `<div class="saver" data-act="wake"><div class="big" data-clock>${hhmm(n)}</div><div class="d">${esc(cap(n.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}${w ? ` · ${Math.round(w.attributes.temperature)}° ${esc(COND[w.state] || '')}` : ''}</div>${next ? `<div class="n">${esc(next.summary)} · ${next.start.toDateString() === n.toDateString() ? hhmm(next.start) : next.start.toLocaleDateString('es-AR', { weekday: 'long' }) + ' ' + hhmm(next.start)}</div>` : ''}<div style="margin-top:30px;color:#646B7A;font-weight:600">Tocá para usar</div></div>`;
   }
   if (S.alarm) h += `<div class="alarm" data-act="alarm-off"><div class="big">${esc((S.alarmMsg || {}).title || '¡Terminó el temporizador!')}</div><div style="font-size:26px;font-weight:800">${esc((S.alarmMsg || {}).label || '')}</div><button class="btn dark" style="min-height:70px;font-size:22px;padding:0 40px">Listo</button></div>`;
+  const om = $layer.querySelector('.overlay:not(.confirm) .modal');
+  const mKeep = om && S.modal && om.dataset.t === S.modal.type ? om.scrollTop : 0;
+  h = h.replace('<div class="overlay" data-act="overlay"><div class="modal">', `<div class="overlay" data-act="overlay"><div class="modal" data-t="${S.modal ? S.modal.type : ''}">`);
   const sc = $layer.querySelector('.pz-scroll');
   const keep = sc && sc.scrollWidth ? [(sc.scrollLeft + sc.clientWidth / 2) / sc.scrollWidth, (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight] : null;
   $layer.innerHTML = h;
+  if (mKeep) { const om2 = $layer.querySelector('.overlay:not(.confirm) .modal'); if (om2) om2.scrollTop = mKeep; }
   const sc2 = $layer.querySelector('.pz-scroll');
   if (sc2) {
     const [cx, cy] = keep || [0.5, 0.5];
@@ -876,8 +1014,20 @@ const A = {
     S.modal = null; saveCfg(false); render(); toast(`Alarma ${a.time} · ${daysTxt(a.days)}`);
   },
   'al-del'() { S.cfg.alarms = (S.cfg.alarms || []).filter((x) => x.id !== S.modal.id); S.modal = null; saveCfg(false); render(); toast('Alarma borrada'); },
-  'ap-reset'(ds) { S.modal.resetKid = ds.kid; renderLayer(); },
-  'ap-reset-ok'(ds) { const n = kidStars(ds.kid); S.modal.resetKid = null; tMutate((T) => { T.adj.push({ kid: ds.kid, d: -n, why: 'Reinicio a 0', day: todayKey(), at: Date.now() }); }).then(() => { toast('Estrellas en 0'); renderLayer(); }); },
+  'pm-pick'(ds) { S.modal.f.min = +ds.m; renderLayer(); },
+  'pm-step'(ds) { S.modal.f.min = Math.max(1, Math.min(720, (+S.modal.f.min) + (+ds.d))); renderLayer(); },
+  'pm-go'() { const m = S.modal; S.modal = m.back || null; renderLayer(); pumpStart(m.id, +m.f.min); },
+  'pm-add'(ds) {
+    const id = S.modal.id; const ent = puntoEntity(id);
+    const r = S.runs[id] || { ent, end: Date.now(), min: 0, start: Date.now() };
+    r.end = Math.max(r.end, Date.now()) + (+ds.m) * 60000; r.min = Math.round((r.end - r.start) / 60000); S.runs[id] = r; saveRuns(); renderLayer(); render();
+    toast(`${pumpLabel(id)}: se apaga a las ${hhmm(new Date(r.end))}`);
+  },
+  'pm-off'() { const m = S.modal; S.modal = m.back || null; renderLayer(); pumpStop(m.id); toast(`${pumpLabel(m.id)} apagada`); },
+  'cf-no'() { S.confirm = null; renderLayer(); },
+  'cf-yes'() { const c = S.confirm; S.confirm = null; renderLayer(); if (c && A[c.act]) A[c.act](c.ds || {}); },
+  'ap-reset'(ds) { const k = kidById(ds.kid); S.confirm = { title: `¿Poner las estrellas de ${k.name} en 0?`, text: `Ahora tiene ★ ${kidStars(ds.kid)}. No se puede deshacer.`, yes: 'Sí, poner en 0', danger: true, act: 'ap-reset-ok', ds: { kid: ds.kid } }; renderLayer(); },
+  'ap-reset-ok'(ds) { const n = kidStars(ds.kid); tMutate((T) => { T.adj.push({ kid: ds.kid, d: -n, why: 'Reinicio a 0', day: todayKey(), at: Date.now() }); }).then(() => { toast('Estrellas en 0'); renderLayer(); }); },
   tab(ds) {
     if (S.tab === 'ajustes' && ds.tab !== 'ajustes') S.form = null;
     if (S.tab === 'tareas-ajustes' && ds.tab !== 'tareas-ajustes') S.tf = null;
@@ -916,7 +1066,15 @@ const A = {
     try { await ha.callService('todo', 'remove_item', { item: [ds.uid] }, { entity_id: ent }); } catch (e) { toast(e.message, true); }
     await refreshLists(); render();
   },
-  'timer-open'() { S.modal = { type: 'timer' }; renderLayer(); },
+  'timer-open'() { S.modal = { type: 'timer', f: { h: 0, m: 10, s: 0, label: '' } }; renderLayer(); },
+  'tm-step'(ds) {
+    const f = S.modal.f, d = +ds.d;
+    if (ds.k === 'h') f.h = Math.max(0, Math.min(23, f.h + d));
+    if (ds.k === 'm') f.m = (f.m + d + 60) % 60;
+    if (ds.k === 's') f.s = (f.s + d + 60) % 60;
+    renderLayer();
+  },
+  'tm-go'() { const f = S.modal.f; const min = f.h * 60 + f.m + f.s / 60; if (min <= 0) return; startTimer(min, (f.label || '').trim() || fmtDur(min)); toast('Temporizador: ' + fmtDur(min)); },
   'weather-open'() { S.modal = { type: 'weather' }; renderLayer(); },
   'timer-start'(ds) { startTimer(+ds.m); toast(`Temporizador: ${ds.m} min`); },
   'timer-add'(ds) { if (S.timer) S.timer.end += (+ds.m) * 60000; tickClock(); },
@@ -928,6 +1086,7 @@ const A = {
   async 'settings-save'() {
     const f = S.form;
     f.saverMin = Math.max(0, parseInt(f.saverMin, 10) || 0);
+    f.pumpGuard = { bomba: Math.max(0, parseInt(guardMinF(f, 'bomba'), 10) || 0), filtro: Math.max(0, parseInt(guardMinF(f, 'filtro'), 10) || 0) };
     f.countdowns = f.countdowns.filter((c) => c.title && c.date);
     S.cfg = f; S.form = null;
     await saveCfg();
@@ -951,10 +1110,14 @@ const A = {
     if (S.pinBuf.length === 4) setTimeout(pinComplete, 120);
   },
   'pin-del'() { S.pinBuf = S.pinBuf.slice(0, -1); renderLayer(); },
-  'ev-new'() {
+  'cal-view'(ds) { S.calView = ds.v; S.calDay = null; render(); },
+  'cal-month'(ds) { const n = new Date(); S.calMonth = +ds.d === 0 ? new Date(n.getFullYear(), n.getMonth(), 1) : new Date(S.calMonth.getFullYear(), S.calMonth.getMonth() + (+ds.d), 1); S.calDay = +ds.d === 0 ? startOfDay(n) : null; render(); },
+  'cal-day'(ds) { S.calDay = parseHADate(ds.d); render(); },
+  'ev-new'(ds = {}) {
     const cals = (S.cfg.calendars || []).filter((c) => ha.states[c]);
     if (!cals.length) { toast('No hay calendarios elegidos en Ajustes', true); return; }
     const d = new Date(); d.setHours(d.getHours() + 1, 0, 0, 0);
+    if (ds.date) { const x = parseHADate(ds.date); d.setFullYear(x.getFullYear(), x.getMonth(), x.getDate()); }
     S.modal = { type: 'event', f: { summary: '', cal: cals[0], date: ymd(d), time: hhmm(d), dur: 60, allDay: false } }; renderLayer();
   },
   async 'ev-save'() {
@@ -971,7 +1134,7 @@ const A = {
     }
     try {
       await ha.callService('calendar', 'create_event', data, { entity_id: f.cal });
-      toast('Evento agendado'); S.modal = null; await refreshEvents(); render();
+      toast('Evento agendado'); S.modal = null; await refreshEvents(); if (S.calView === 'mes') await refreshMonth(true); render();
     } catch (e) { toast('No se pudo agendar: ' + e.message, true); }
   },
 };
@@ -1478,6 +1641,7 @@ document.addEventListener('input', (e) => {
   }
   if (S.modal && S.modal.type === 'event' && el.dataset.ef !== undefined) S.modal.f[el.dataset.ef] = el.type === 'checkbox' ? el.checked : el.value;
   if (S.modal && S.modal.f && el.dataset.mf !== undefined) S.modal.f[el.dataset.mf] = el.value;
+  if (S.form && el.dataset.fg !== undefined) { S.form.pumpGuard = { ...(S.form.pumpGuard || {}) }; S.form.pumpGuard[el.dataset.fg] = el.value; }
   if (S.tf && el.dataset.tk !== undefined) S.tf.kids[+el.dataset.tk][el.dataset.k] = el.value;
 });
 document.addEventListener('change', (e) => {

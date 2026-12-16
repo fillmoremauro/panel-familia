@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -80,7 +80,7 @@ const S = {
   lists: { shopping: [], pendientes: [] }, listsLoaded: false,
   forecast: [], hourly: [],
   modal: null, pinBuf: '', pinCb: null, unlockedUntil: 0,
-  timer: null, alarm: false, saver: false, lastTouch: Date.now(),
+  timer: null, alarm: false, alarmMsg: null, firedAl: new Set(), saver: false, lastTouch: Date.now(),
   camTick: Date.now(),
   t: null, kid: null, kidSlot: null, tf: null,
   rain: { day: {}, hour: {} }, geo: null, vacRel: {},
@@ -281,6 +281,7 @@ function beep() {
     o.start(); o.stop(audioCtx.currentTime + 0.5);
   } catch {}
 }
+document.addEventListener('pointerdown', () => { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); } catch {} }, { passive: true });
 function startTimer(min, label) {
   try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); } catch {}
   S.timer = { end: Date.now() + min * 60000, label: label || `${min} min` };
@@ -294,7 +295,25 @@ setInterval(() => {
   const min = (S.cfg && S.cfg.saverMin) || 0;
   if (S.view === 'main' && min > 0 && !S.saver && !S.modal && !S.alarm && Date.now() - S.lastTouch > min * 60000) { S.saver = true; renderLayer(); }
   // reloj y temporizador
+  const nn = new Date();
+  if (S.cfg && S.cfg.alarms && !S.alarm) {
+    const hm = hhmm(nn);
+    for (const a of S.cfg.alarms) {
+      if (!a.on || a.time !== hm || (a.days && !a.days.includes(isoDow(nn)))) continue;
+      const key = ymd(nn) + hm + a.id;
+      if (S.firedAl.has(key)) continue;
+      S.firedAl.add(key);
+      S.alarmMsg = { title: `⏰ ${a.time}`, label: a.label || 'Alarma' };
+      if (!a.days) { a.on = false; saveCfg(false); }
+      S.alarm = true; S.saver = false;
+      alarmInt = setInterval(beep, 900); beep();
+      try { navigator.vibrate && navigator.vibrate([400, 200, 400]); } catch {}
+      renderLayer(); render();
+      break;
+    }
+  }
   if (S.timer && timerLeft() === 0 && !S.alarm) {
+    S.alarmMsg = { title: '¡Terminó el temporizador!', label: S.timer.label, timer: true };
     S.alarm = true; S.saver = false;
     alarmInt = setInterval(beep, 900); beep();
     try { navigator.vibrate && navigator.vibrate([400, 200, 400]); } catch {}
@@ -404,39 +423,72 @@ function weatherCard() {
 }
 function viewInicio() {
   const now = new Date();
-  const today = startOfDay(now), tomorrow = addDays(today, 1);
-  const todays = S.events.filter((e) => e.start < tomorrow && (e.end > now || e.allDay && e.end > today));
-  const nextIdx = todays.findIndex((e) => !e.allDay && e.end > now);
-  const tmr = S.events.filter((e) => e.start >= tomorrow && e.start < addDays(tomorrow, 1)).slice(0, 2);
-  let evHtml = todays.length ? todays.slice(0, 4).map((e, i) => eventRow(e, now, i === nextIdx)).join('') : `<div class="empty">${S.eventsLoaded ? 'Hoy no hay nada en el calendario' : 'Cargando…'}</div>`;
-  if (tmr.length && todays.length < 4) evHtml += `<div class="small muted" style="font-weight:900;margin-top:4px">MAÑANA</div>` + tmr.slice(0, 4 - todays.length).map((e) => eventRow(e, now, false)).join('');
+  const today = startOfDay(now), end = addDays(today, 7);
+  const evs = S.events.filter((e) => e.start < end && (e.end > now || (e.allDay && e.end > today)));
+  const nextIdx = evs.findIndex((e) => !e.allDay && e.end > now);
+  let evHtml = '', last = '';
+  evs.slice(0, 16).forEach((e, i) => {
+    const d = e.start < today ? today : startOfDay(e.start);
+    const key = ymd(d);
+    if (key !== last) {
+      last = key;
+      const lbl = +d === +today ? 'Hoy' : +d === +addDays(today, 1) ? 'Mañana' : cap(d.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric' }));
+      evHtml += `<div class="agday">${esc(lbl)}</div>`;
+    }
+    evHtml += eventRow(e, now, i === nextIdx);
+  });
+  if (!evs.length) evHtml = `<div class="empty">${S.eventsLoaded ? 'No hay nada en el calendario esta semana' : 'Cargando…'}</div>`;
   const cena = (S.cfg.cenas || {})[now.getDay()] || '';
-
-  const lights = PLANO_PUNTOS.filter((p) => p.kind === 'light');
-  const tl = (p) => { const st = puntoState(p.id); return `<button class="tile sm ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}"><span class="lbl">${esc(p.label)}${p.protected ? ' 🔒' : ''}</span><span class="st">${st === 'on' ? 'ON' : st === 'na' ? '—' : 'OFF'}</span></button>`; };
-  const tiles = lights.map(tl).join('');
-  const pumpTiles = `<div class="small muted" style="font-weight:800">PILETA Y AGUA</div><div class="tiles two">${PLANO_PUNTOS.filter((p) => p.kind === 'pump').map(tl).join('')}</div>`;
-  const vac = puntoEntity('martita') && ha.states[puntoEntity('martita')];
-  const robot = vac ? `<div class="robot" style="margin-top:auto"><button class="grow" style="text-align:left" data-act="vac-open"><b>Martita</b><span class="small muted" style="font-weight:700">${esc(vacText(vac))} · opciones</span></button><button class="btn sm dark" data-act="vac" data-cmd="${vac.state === 'cleaning' ? 'return_to_base' : 'start'}">${vac.state === 'cleaning' ? 'A la base' : 'A limpiar'}</button></div>` : '';
-
-  return `<div class="cols3">
+  return `<div class="cols3 inicio">
+    <section class="card agenda">
+      <div class="card-h"><h2>Agenda</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="tab" data-tab="calendario">Calendario →</button></div>
+      ${countdownsHtml()}
+      <div class="items">${evHtml}</div>
+      <div class="dinner"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 3v8a3 3 0 0 0 6 0V3M8 3v18M16 21V3c2.5 0 4 2 4 6s-1.5 5-4 5"/></svg><div><small>CENA DE HOY</small><b>${cena ? esc(cena) : '<span class="muted" style="font-weight:700">Sin cargar · Ajustes → Cenas</span>'}</b></div></div>
+    </section>
+    <div class="stack">${kidsMini()}${utilCard()}${casaMini()}</div>
     <div class="stack">
-      ${weatherCard()}
-      <section class="card grow1">
-        <div class="card-h"><h2>Hoy</h2>${countdownsHtml()}</div>
-        <div style="display:flex;flex-direction:column;gap:2px">${evHtml}</div>
-        <div class="dinner"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 3v8a3 3 0 0 0 6 0V3M8 3v18M16 21V3c2.5 0 4 2 4 6s-1.5 5-4 5"/></svg><div><small>CENA DE HOY</small><b>${cena ? esc(cena) : '<span class="muted" style="font-weight:700">Sin cargar · Ajustes → Cenas</span>'}</b></div></div>
+      <section class="card shopcard">
+        <div class="card-h"><h2>Compras</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="tab" data-tab="listas">Ver todo →</button></div>
+        <div class="items">${shopTiles(12)}</div>
+        <form class="add" data-form="add" data-list="shopping"><input name="t" placeholder="Necesito…" autocomplete="off"><button class="btn" type="submit">Agregar</button></form>
+      </section>
+      <section class="card pendcard">
+        <div class="card-h"><h2>Pendientes de la casa</h2><span>${(S.lists.pendientes || []).filter((i) => i.status === 'needs_action').length}</span></div>
+        <div class="items">${listItems('pendientes', 3)}</div>
+        <form class="add" data-form="add" data-list="pendientes"><input name="t" placeholder="Nuevo pendiente…" autocomplete="off"><button class="btn" type="submit">Agregar</button></form>
       </section>
     </div>
-    <div class="stack kcol">${kidsMini()}${listCard(true)}</div>
-    <section class="card">
-      <div class="card-h"><h2>Casa</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="tab" data-tab="casa">Ver plano →</button></div>
-      <div class="row2">${(S.cfg.scenes || []).map((sc, i) => `<button class="btn sm ${sc.style === 'dark' ? 'dark' : 'soft'}" style="min-height:46px" data-act="scene" data-i="${i}">${esc(sc.name)}</button>`).join('')}</div>
-      <div class="tiles two">${tiles}</div>
-      ${pumpTiles}
-      ${robot}
-    </section>
   </div>`;
+}
+function casaMini() {
+  const tl = (p) => { const st = puntoState(p.id); return `<button class="tile sm ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}"><span class="lbl">${esc(p.label)}${p.protected ? ' 🔒' : ''}</span><span class="st">${st === 'on' ? 'ON' : st === 'na' ? '—' : 'OFF'}</span></button>`; };
+  const vac = puntoEntity('martita') && ha.states[puntoEntity('martita')];
+  const vt = vac ? `<button class="tile sm vacuum${vac.state === 'cleaning' ? ' on' : ''}" data-act="vac-open"><span class="lbl">Martita</span><span class="st">${vac.state === 'cleaning' ? 'LIMPIANDO' : esc(vacText(vac).split(' · ')[0].toUpperCase())}</span></button>` : '';
+  return `<section class="card cmini">
+    <div class="card-h"><h2>Casa</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="tab" data-tab="casa">Ver plano →</button></div>
+    <div class="tiles three">${PLANO_PUNTOS.filter((p) => p.kind === 'pump').map(tl).join('')}${vt}</div>
+  </section>`;
+}
+function daysTxt(d) {
+  if (!d) return 'Una vez';
+  if (d === '1234567') return 'Todos los días';
+  if (d === '12345') return 'Lunes a viernes';
+  if (d === '67') return 'Fin de semana';
+  return DOW.filter(([k]) => d.includes(k)).map(([, l]) => l).join(' ');
+}
+function utilCard() {
+  const al = (S.cfg.alarms || []).slice().sort((a, b) => a.time.localeCompare(b.time));
+  const timer = S.timer
+    ? `<div class="urow run"><span class="uic">${SVG.timer}</span><b class="ubig" data-timer>${fmtLeft(timerLeft())}</b><span class="grow small muted" style="font-weight:700">${esc(S.timer.label)}</span><button class="btn sm ghost" data-act="timer-add" data-m="1">+1 min</button><button class="btn sm bad" data-act="timer-stop" aria-label="Cancelar">✕</button></div>`
+    : `<div class="urow"><span class="uic">${SVG.timer}</span><div class="qbtns">${[5, 10, 15, 30].map((n) => `<button data-act="timer-start" data-m="${n}">${n} min</button>`).join('')}<button data-act="timer-open">Otro</button></div></div>`;
+  const alarms = al.length ? al.map((a) => `<div class="arow${a.on ? '' : ' off'}"><button class="grow" style="text-align:left;display:flex;align-items:baseline;gap:10px;min-width:0" data-act="al-edit" data-id="${a.id}"><b>${esc(a.time)}</b><span>${esc(a.label || 'Alarma')} · ${esc(daysTxt(a.days))}</span></button><button class="sw${a.on ? ' on' : ''}" data-act="al-toggle" data-id="${a.id}" aria-label="${a.on ? 'Apagar' : 'Prender'} alarma"><i></i></button></div>`).join('') : '<div class="small muted" style="font-weight:600;padding:4px 2px">No hay alarmas</div>';
+  return `<section class="card util">
+    <div class="card-h"><h2>Utilidades</h2><span>temporizador y alarmas</span></div>
+    ${timer}
+    <div class="ahead"><b>⏰ Alarmas</b><button class="small" style="font-weight:800;color:var(--primary)" data-act="al-edit" data-id="">+ Nueva</button></div>
+    <div class="alist">${alarms}</div>
+  </section>`;
 }
 function vacText(v) {
   const m = { docked: 'En la base', cleaning: 'Limpiando', returning: 'Volviendo a la base', idle: 'Esperando', paused: 'En pausa', error: 'Tiene un problema' };
@@ -662,6 +714,13 @@ function renderLayer() {
         <div class="row2"><label class="field">Día<input type="date" data-ef="date" value="${esc(f.date)}"></label><label class="field">Hora<input type="time" data-ef="time" value="${esc(f.time)}"></label><label class="field">Dura (min)<input data-ef="dur" inputmode="numeric" value="${esc(f.dur)}"></label></div>
         <label class="checks"><label><input type="checkbox" data-ef="allDay" ${f.allDay ? 'checked' : ''}>Todo el día</label></label>
         <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="ev-save">Guardar</button></div>`;
+    } else if (m.type === 'alarm-edit') {
+      const f = m.f;
+      body = `<h2>${m.isNew ? 'Nueva alarma' : 'Editar alarma'}</h2>
+        <div class="row2"><label class="field" style="flex:0 0 170px">Hora<input type="time" data-mf="time" value="${esc(f.time)}" style="font-size:24px;font-weight:700"></label><label class="field">Nombre<input data-mf="label" value="${esc(f.label)}" placeholder="Ej: Levantarse, sacar la basura"></label></div>
+        <div class="field">Qué días<div class="pills days">${DOW.map(([d, l]) => `<button class="${f.days.includes(d) ? 'on' : ''}" data-act="mf-day" data-d="${d}">${l}</button>`).join('')}<button class="${!f.days ? 'on' : ''}" style="width:auto;padding:0 16px" data-act="al-once">Una vez</button></div></div>
+        <p class="small muted" style="margin:0;font-weight:600">Suena en esta pantalla, así que el panel tiene que estar abierto.</p>
+        <div class="row2">${m.isNew ? '' : '<button class="btn bad" data-act="al-del">Borrar</button>'}<button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="al-save">Guardar</button></div>`;
     } else {
       body = tareasModal(m);
     }
@@ -673,7 +732,7 @@ function renderLayer() {
     const next = S.events.find((e) => !e.allDay && e.start > n);
     h += `<div class="saver" data-act="wake"><div class="big" data-clock>${hhmm(n)}</div><div class="d">${esc(cap(n.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}${w ? ` · ${Math.round(w.attributes.temperature)}° ${esc(COND[w.state] || '')}` : ''}</div>${next ? `<div class="n">${esc(next.summary)} · ${next.start.toDateString() === n.toDateString() ? hhmm(next.start) : next.start.toLocaleDateString('es-AR', { weekday: 'long' }) + ' ' + hhmm(next.start)}</div>` : ''}<div style="margin-top:30px;color:#646B7A;font-weight:600">Tocá para usar</div></div>`;
   }
-  if (S.alarm) h += `<div class="alarm" data-act="alarm-off"><div class="big">¡Terminó el temporizador!</div><div style="font-size:24px;font-weight:800">${esc(S.timer ? S.timer.label : '')}</div><button class="btn dark" style="min-height:70px;font-size:22px;padding:0 40px">Listo</button></div>`;
+  if (S.alarm) h += `<div class="alarm" data-act="alarm-off"><div class="big">${esc((S.alarmMsg || {}).title || '¡Terminó el temporizador!')}</div><div style="font-size:26px;font-weight:800">${esc((S.alarmMsg || {}).label || '')}</div><button class="btn dark" style="min-height:70px;font-size:22px;padding:0 40px">Listo</button></div>`;
   const sc = $layer.querySelector('.pz-scroll');
   const keep = sc && sc.scrollWidth ? [(sc.scrollLeft + sc.clientWidth / 2) / sc.scrollWidth, (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight] : null;
   $layer.innerHTML = h;
@@ -701,6 +760,11 @@ const vacWord = (x) => VAC_WORDS[String(x).toLowerCase()] || cap(String(x).repla
 async function openVac(ent, back) {
   S.vacErr = ''; S.modal = { type: 'vacuum', ent, back }; renderLayer();
   if (S.vacRel[ent]) return;
+  await loadVacRel(ent);
+  if (S.modal && S.modal.type === 'vacuum') renderLayer();
+}
+async function loadVacRel(ent) {
+  if (S.vacRel[ent]) return S.vacRel[ent];
   let rel = [];
   try {
     const list = await ha.send({ type: 'config/entity_registry/list' });
@@ -709,13 +773,30 @@ async function openVac(ent, back) {
   } catch {}
   if (!rel.length) { const base = ent.split('.')[1] + '_'; rel = Object.keys(ha.states).filter((id) => id.split('.')[1].startsWith(base)); }
   S.vacRel[ent] = rel;
-  if (S.modal && S.modal.type === 'vacuum') renderLayer();
+  return rel;
+}
+/* Muchos robots de Smart Life no arrancan con "start": si a los 6 s sigue en la base, se elige el modo Inteligente/Auto. */
+function vacStartCheck(ent) {
+  setTimeout(async () => {
+    const v = ha.states[ent];
+    if (!v || ['cleaning'].includes(v.state)) return;
+    const rel = await loadVacRel(ent);
+    const isGo = (o) => /^(smart|auto|automatic|standard|normal_cleaning)$/i.test(o);
+    const sel = rel.map((id) => ha.states[id]).find((x) => x && x.entity_id.startsWith('select.') && (x.attributes.options || []).some(isGo));
+    if (sel) {
+      try {
+        await ha.callService('select', 'select_option', { option: sel.attributes.options.find(isGo) }, { entity_id: sel.entity_id });
+        toast('Martita: probé arrancarla en modo ' + vacWord(sel.attributes.options.find(isGo)));
+      } catch (e) { toast('Martita: ' + e.message, true); }
+    } else toast('Martita no arrancó. Tocá Opciones y probá con un modo de limpieza.', true);
+  }, 6000);
 }
 async function vacCall(cmd, data = {}) {
   const ent = (S.modal && S.modal.type === 'vacuum' && S.modal.ent) || puntoEntity('martita'); if (!ent) return;
   S.vacErr = '';
   try {
     await ha.callService('vacuum', cmd, data, { entity_id: ent });
+    if (cmd === 'start' || cmd === 'turn_on') vacStartCheck(ent);
     const msg = { start: 'Martita sale a limpiar', return_to_base: 'Martita vuelve a la base', pause: 'Martita en pausa', stop: 'Martita se detuvo', locate: 'Martita va a hacer ruido para que la encuentres', clean_spot: 'Martita limpia un punto', set_fan_speed: 'Potencia cambiada', turn_on: 'Martita encendida' }[cmd] || 'Listo';
     toast(msg);
   } catch (e) { S.vacErr = e.message; toast('Martita: ' + e.message, true); }
@@ -777,7 +858,26 @@ const A = {
   async 'vac-btn'(ds) { try { await ha.callService('button', 'press', {}, { entity_id: ds.id }); toast('Listo'); } catch (e) { S.vacErr = e.message; toast('Martita: ' + e.message, true); renderLayer(); } },
   overlay(ds, el, e) { if (e.target === el && S.modal && !(S.modal.type === 'newpin' && S.modal.kidIdx === undefined && !S.modal.change)) A.close(); },
   wake() { S.saver = false; renderLayer(); },
-  'alarm-off'() { S.alarm = false; S.timer = null; clearInterval(alarmInt); render(); },
+  'alarm-off'() { S.alarm = false; if (!S.alarmMsg || S.alarmMsg.timer) S.timer = null; S.alarmMsg = null; clearInterval(alarmInt); render(); },
+  'al-edit'(ds) {
+    const a = ds.id ? (S.cfg.alarms || []).find((x) => x.id === ds.id) : null;
+    S.modal = { type: 'alarm-edit', isNew: !a, id: a ? a.id : null, f: a ? { ...a } : { time: '07:00', label: '', days: '12345', on: true } };
+    renderLayer();
+  },
+  'al-toggle'(ds) { const a = (S.cfg.alarms || []).find((x) => x.id === ds.id); if (!a) return; a.on = !a.on; saveCfg(false); render(); toast(a.on ? `Alarma ${a.time} prendida` : `Alarma ${a.time} apagada`); },
+  'al-once'() { S.modal.f.days = ''; renderLayer(); },
+  'al-save'() {
+    const f = S.modal.f;
+    if (!/^\d{2}:\d{2}$/.test(f.time || '')) { toast('Elegí la hora', true); return; }
+    S.cfg.alarms = S.cfg.alarms || [];
+    const a = { id: S.modal.id || uid(), time: f.time, label: (f.label || '').trim(), days: f.days || '', on: true };
+    const i = S.cfg.alarms.findIndex((x) => x.id === a.id);
+    if (i >= 0) S.cfg.alarms[i] = a; else S.cfg.alarms.push(a);
+    S.modal = null; saveCfg(false); render(); toast(`Alarma ${a.time} · ${daysTxt(a.days)}`);
+  },
+  'al-del'() { S.cfg.alarms = (S.cfg.alarms || []).filter((x) => x.id !== S.modal.id); S.modal = null; saveCfg(false); render(); toast('Alarma borrada'); },
+  'ap-reset'(ds) { S.modal.resetKid = ds.kid; renderLayer(); },
+  'ap-reset-ok'(ds) { const n = kidStars(ds.kid); S.modal.resetKid = null; tMutate((T) => { T.adj.push({ kid: ds.kid, d: -n, why: 'Reinicio a 0', day: todayKey(), at: Date.now() }); }).then(() => { toast('Estrellas en 0'); renderLayer(); }); },
   tab(ds) {
     if (S.tab === 'ajustes' && ds.tab !== 'ajustes') S.form = null;
     if (S.tab === 'tareas-ajustes' && ds.tab !== 'tareas-ajustes') S.tf = null;
@@ -1161,7 +1261,7 @@ function kidsMini() {
     <div class="kmrow">${S.t.kids.map((k) => {
       const p = obligProgress(k.id), sk = kidStreak(k.id);
       const pct = p.total ? Math.round((p.done / p.total) * 100) : 100;
-      return `<button class="km" data-act="kid-open" data-id="${k.id}" style="--kc:${k.color}">${avatar(k, 50)}
+      return `<button class="km" data-act="kid-open" data-id="${k.id}" style="--kc:${k.color}">${avatar(k, 42)}
         <div class="grow"><div class="kmh"><b>${esc(k.name)}</b><span class="stars sm">★ ${kidStars(k.id)}</span>${sk ? `<span class="streak sm">🔥 ${sk}</span>` : ''}<span class="kmn">${p.total ? (p.done >= p.total ? '¡Listo!' : `${p.done}/${p.total}`) : '—'}</span></div>
         <div class="prog"><i style="width:${pct}%"></i></div></div></button>`;
     }).join('')}</div>
@@ -1223,7 +1323,7 @@ function tareasModal(m) {
       ${reqs.length ? reqs.map((r) => `<div class="aprow">${who(r.kid)}<span class="grow">${esc(rname(r))}<small>${when(r.at)} · ★ ${r.cost}</small></span><button class="btn sm bad" data-act="ap-rw" data-id="${r.id}" data-st="no">No</button><button class="btn sm ok" data-act="ap-rw" data-id="${r.id}" data-st="ok">Sí</button></div>`).join('') : '<div class="empty">No hay premios pedidos</div>'}
       ${okR.length ? `<div class="small muted" style="font-weight:800">APROBADOS, FALTA DARLOS</div>` + okR.map((r) => `<div class="aprow">${who(r.kid)}<span class="grow">${esc(rname(r))}</span><button class="btn sm ghost" data-act="ap-rw" data-id="${r.id}" data-st="entregado">Ya lo di</button></div>`).join('') : ''}
       <div class="card-h" style="margin-top:4px"><h2 style="font-size:18px">Sumar o restar estrellas</h2></div>
-      ${S.t.kids.map((k) => `<div class="aprow">${who(k.id)}<span class="grow small muted" style="font-weight:700">★ ${kidStars(k.id)}</span>${[-10, -5, 5, 10].map((n) => `<button class="btn sm ${n < 0 ? 'ghost' : 'soft'}" data-act="ap-adj" data-kid="${k.id}" data-n="${n}">${n > 0 ? '+' : ''}${n}</button>`).join('')}</div>`).join('')}
+      ${S.t.kids.map((k) => `<div class="aprow">${who(k.id)}<span class="grow small muted" style="font-weight:700">★ ${kidStars(k.id)}</span>${[-10, -5, 5, 10].map((n) => `<button class="btn sm ${n < 0 ? 'ghost' : 'soft'}" data-act="ap-adj" data-kid="${k.id}" data-n="${n}">${n > 0 ? '+' : ''}${n}</button>`).join('')}${m.resetKid === k.id ? `<button class="btn sm bad" data-act="ap-reset-ok" data-kid="${k.id}">¿Seguro? Poner en 0</button>` : `<button class="btn sm ghost" data-act="ap-reset" data-kid="${k.id}">A 0</button>`}</div>`).join('')}
       <button class="btn ghost" data-act="close">Listo</button>`;
   }
   if (m.type === 'task-edit') {

@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.3.1';
+const VERSION = '0.4.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -83,6 +83,7 @@ const S = {
   timer: null, alarm: false, saver: false, lastTouch: Date.now(),
   camTick: Date.now(),
   t: null, kid: null, kidSlot: null, tf: null,
+  rain: { day: {}, hour: {} }, geo: null, vacRel: {},
 };
 
 /* ================================================================ arranque */
@@ -181,7 +182,39 @@ async function refreshLists() {
   S.listsLoaded = true;
 }
 
+async function refreshRain() {
+  try {
+    if (!S.geo) { const c = await ha.send({ type: 'get_config' }); if (c && c.latitude != null) S.geo = { lat: c.latitude, lon: c.longitude }; }
+    if (!S.geo) return;
+    const url = (window.OPEN_METEO_URL || 'https://api.open-meteo.com/v1/forecast') + `?latitude=${S.geo.lat}&longitude=${S.geo.lon}&hourly=precipitation_probability&daily=precipitation_probability_max&timezone=auto&forecast_days=8`;
+    const j = await (await fetch(url)).json();
+    const day = {}, hour = {};
+    (j.daily && j.daily.time || []).forEach((t, i) => { const v = j.daily.precipitation_probability_max[i]; if (v != null) day[t] = v; });
+    (j.hourly && j.hourly.time || []).forEach((t, i) => { const v = j.hourly.precipitation_probability[i]; if (v != null) hour[t.slice(0, 13)] = v; });
+    S.rain = { day, hour };
+  } catch (e) { console.warn('lluvia', e); }
+}
+function rainDay(f) {
+  const d = new Date(f.datetime);
+  const v = S.rain.day[ymd(d)];
+  if (v != null) return { p: Math.round(v) };
+  if (f.precipitation_probability != null) return { p: Math.round(f.precipitation_probability) };
+  if (f.precipitation != null) return { mm: f.precipitation };
+  return null;
+}
+function rainHour(f) {
+  const d = new Date(f.datetime);
+  const v = S.rain.hour[`${ymd(d)}T${pad2(d.getHours())}`];
+  if (v != null) return { p: Math.round(v) };
+  if (f.precipitation_probability != null) return { p: Math.round(f.precipitation_probability) };
+  if (f.precipitation != null) return { mm: f.precipitation };
+  return null;
+}
+const DROP = '<svg width="10" height="12" viewBox="0 0 10 12" aria-hidden="true"><path d="M5 0.6C5 0.6 1 5.2 1 7.7a4 4 0 0 0 8 0C9 5.2 5 0.6 5 0.6z" fill="currentColor"/></svg>';
+function rainTxt(r) { if (!r) return ''; if (r.p != null) return `${DROP}${r.p}%`; return r.mm ? `${DROP}${Math.round(r.mm * 10) / 10} mm` : `${DROP}0`; }
+
 async function refreshWeather() {
+  refreshRain().then(() => { if (S.view === 'main') render(); });
   const w = S.cfg.weather;
   if (!w || !ha.states[w]) return;
   try {
@@ -218,8 +251,9 @@ function tapPunto(id) {
   const p = PLANO_PUNTOS.find((x) => x.id === id);
   const ent = puntoEntity(id);
   if (!ent || !ha.states[ent]) { toast(`"${p.label}" no está asignado. Revisalo en Ajustes → Plano.`, true); return; }
-  if (p.kind === 'camera') { S.modal = { type: 'camera', ent }; renderLayer(); return; }
-  if (p.kind === 'vacuum') { S.modal = { type: 'vacuum', ent }; renderLayer(); return; }
+  const back = S.modal && S.modal.type === 'plano' ? S.modal : null;
+  if (p.kind === 'camera') { S.modal = { type: 'camera', ent, back }; renderLayer(); return; }
+  if (p.kind === 'vacuum') { openVac(ent, back); return; }
   const go = () => setEntity(ent);
   if (p.protected) requirePin(go, `${p.label}: ${puntoState(id) === 'on' ? 'apagar' : 'prender'}`); else go();
 }
@@ -232,7 +266,8 @@ async function runScene(i) {
 /* ================================================================ PIN */
 function requirePin(cb, why = '') {
   if (Date.now() < S.unlockedUntil) { cb(); return; }
-  S.pinBuf = ''; S.pinCb = cb; S.modal = { type: 'pin', why }; renderLayer();
+  const back = S.modal && S.modal.type === 'plano' ? S.modal : null;
+  S.pinBuf = ''; S.pinCb = cb; S.modal = { type: 'pin', why, back }; renderLayer();
 }
 
 /* ================================================================ temporizador */
@@ -362,9 +397,9 @@ function weatherCard() {
   return `<button class="card wcard" data-act="weather-open">
     <div class="wnow">${weatherIcon(w.state, 58)}
       <div class="grow"><div class="wt">${Math.round(w.attributes.temperature)}°</div><div class="wc">${esc(COND[w.state] || w.state)}</div></div>
-      <div class="wmm">${t0.temperature != null ? `<b>${Math.round(t0.temperature)}°</b>` : ''}${t0.templow != null ? `<span>${Math.round(t0.templow)}°</span>` : ''}${t0.precipitation_probability != null ? `<em>${Math.round(t0.precipitation_probability)}% lluvia</em>` : ''}</div>
+      <div class="wmm">${t0.temperature != null ? `<b>${Math.round(t0.temperature)}°</b>` : ''}${t0.templow != null ? `<span>${Math.round(t0.templow)}°</span>` : ''}${rainDay(t0 && t0.datetime ? t0 : { datetime: new Date().toISOString() }) ? `<em>${rainTxt(rainDay(t0 && t0.datetime ? t0 : { datetime: new Date().toISOString() }))} lluvia</em>` : ''}</div>
     </div>
-    <div class="wdays">${days.map((d, i) => { const dt = new Date(d.datetime); return `<div class="wd"><span>${i === 0 ? 'Hoy' : dayShort(dt)}</span>${weatherIcon(d.condition, 30)}<b>${Math.round(d.temperature)}°</b><small>${d.templow != null ? Math.round(d.templow) + '°' : ''}</small></div>`; }).join('')}</div>
+    <div class="wdays">${days.map((d, i) => { const dt = new Date(d.datetime); return `<div class="wd"><span>${i === 0 ? 'Hoy' : dayShort(dt)}</span>${weatherIcon(d.condition, 30)}<b>${Math.round(d.temperature)}°</b><small>${d.templow != null ? Math.round(d.templow) + '°' : ''}</small><em class="rp${(rainDay(d) || {}).p >= 50 ? ' hi' : ''}">${rainTxt(rainDay(d))}</em></div>`; }).join('')}</div>
   </button>`;
 }
 function viewInicio() {
@@ -378,9 +413,11 @@ function viewInicio() {
   const cena = (S.cfg.cenas || {})[now.getDay()] || '';
 
   const lights = PLANO_PUNTOS.filter((p) => p.kind === 'light');
-  const tiles = lights.map((p) => { const st = puntoState(p.id); return `<button class="tile${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}">${esc(p.label)}<span class="st">${st === 'on' ? 'ON' : st === 'na' ? '—' : 'OFF'}</span></button>`; }).join('');
+  const tl = (p) => { const st = puntoState(p.id); return `<button class="tile sm ${p.kind}${st === 'on' ? ' on' : ''}${st === 'na' ? ' na' : ''}" data-act="plano" data-id="${p.id}"><span class="lbl">${esc(p.label)}${p.protected ? ' 🔒' : ''}</span><span class="st">${st === 'on' ? 'ON' : st === 'na' ? '—' : 'OFF'}</span></button>`; };
+  const tiles = lights.map(tl).join('');
+  const pumpTiles = `<div class="small muted" style="font-weight:800">PILETA Y AGUA</div><div class="tiles two">${PLANO_PUNTOS.filter((p) => p.kind === 'pump').map(tl).join('')}</div>`;
   const vac = puntoEntity('martita') && ha.states[puntoEntity('martita')];
-  const robot = vac ? `<div class="robot"><div class="grow"><b>Martita</b><span class="small muted" style="font-weight:700">${esc(vacText(vac))}</span></div><button class="btn sm dark" data-act="vac" data-cmd="${vac.state === 'cleaning' ? 'return_to_base' : 'start'}">${vac.state === 'cleaning' ? 'A la base' : 'A limpiar'}</button></div>` : '';
+  const robot = vac ? `<div class="robot" style="margin-top:auto"><button class="grow" style="text-align:left" data-act="vac-open"><b>Martita</b><span class="small muted" style="font-weight:700">${esc(vacText(vac))} · opciones</span></button><button class="btn sm dark" data-act="vac" data-cmd="${vac.state === 'cleaning' ? 'return_to_base' : 'start'}">${vac.state === 'cleaning' ? 'A la base' : 'A limpiar'}</button></div>` : '';
 
   return `<div class="cols3">
     <div class="stack">
@@ -391,13 +428,14 @@ function viewInicio() {
         <div class="dinner"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 3v8a3 3 0 0 0 6 0V3M8 3v18M16 21V3c2.5 0 4 2 4 6s-1.5 5-4 5"/></svg><div><small>CENA DE HOY</small><b>${cena ? esc(cena) : '<span class="muted" style="font-weight:700">Sin cargar · Ajustes → Cenas</span>'}</b></div></div>
       </section>
     </div>
+    <div class="stack kcol">${kidsMini()}${listCard(true)}</div>
     <section class="card">
-      <div class="card-h"><h2>Casa</h2><button class="small" style="font-weight:900;color:var(--primary)" data-act="tab" data-tab="casa">Ver plano →</button></div>
-      <div class="row2">${(S.cfg.scenes || []).map((s, i) => `<button class="btn sm ${s.style === 'dark' ? 'dark' : 'soft'}" style="min-height:46px" data-act="scene" data-i="${i}">${esc(s.name)}</button>`).join('')}</div>
-      <div class="tiles">${tiles}</div>
+      <div class="card-h"><h2>Casa</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="tab" data-tab="casa">Ver plano →</button></div>
+      <div class="row2">${(S.cfg.scenes || []).map((sc, i) => `<button class="btn sm ${sc.style === 'dark' ? 'dark' : 'soft'}" style="min-height:46px" data-act="scene" data-i="${i}">${esc(sc.name)}</button>`).join('')}</div>
+      <div class="tiles two">${tiles}</div>
+      ${pumpTiles}
       ${robot}
     </section>
-    <div class="stack kcol">${kidsMini()}${listCard(true)}</div>
   </div>`;
 }
 function vacText(v) {
@@ -478,14 +516,14 @@ function viewCasa() {
   const cams = PLANO_PUNTOS.filter((p) => p.kind === 'camera' && puntoEntity(p.id) && ha.states[puntoEntity(p.id)]);
   const camHtml = cams.length ? `<section class="card"><div class="card-h"><h2>Cámaras</h2></div><div class="cams">${cams.map((p) => { const ent = puntoEntity(p.id); return `<button class="cam" data-act="plano" data-id="${p.id}"><img src="${camUrl(ent)}" alt=""><span>${esc(p.label)}</span></button>`; }).join('')}</div></section>` : '';
   const vac = puntoEntity('martita') && ha.states[puntoEntity('martita')];
-  const robot = vac ? `<section class="card"><div class="robot"><div class="grow"><b>Martita</b><span class="small muted" style="font-weight:700">${esc(vacText(vac))}</span></div><button class="btn sm ${vac.state === 'cleaning' ? 'ghost' : 'ok'}" data-act="vac" data-cmd="${vac.state === 'cleaning' ? 'return_to_base' : 'start'}">${vac.state === 'cleaning' ? 'A la base' : 'A limpiar'}</button></div></section>` : '';
+  const robot = vac ? `<section class="card"><div class="robot"><div class="grow"><b>Martita</b><span class="small muted" style="font-weight:700">${esc(vacText(vac))}</span></div><button class="btn sm ghost" data-act="vac-open">Opciones</button><button class="btn sm ${vac.state === 'cleaning' ? 'ghost' : 'ok'}" data-act="vac" data-cmd="${vac.state === 'cleaning' ? 'return_to_base' : 'start'}">${vac.state === 'cleaning' ? 'A la base' : 'A limpiar'}</button></div></section>` : '';
   return `<div class="casa">
-    <section class="card plano-card">${renderPlanoSVG(puntoState)}
+    <section class="card plano-card"><div class="plano-tap" data-act="plano-zoom">${renderPlanoSVG(puntoState)}</div><button class="pz-btn" data-act="plano-zoom" aria-label="Agrandar el plano"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button>
       <div class="plano-hud">
         <div class="hud-n"><b>${nOn}</b><span>${nOn === 1 ? 'luz prendida' : 'luces prendidas'}</span></div>
         ${nOn ? '<button class="btn sm dark" data-act="lights-off">Apagar todas las luces</button>' : ''}
         <div class="hud-sc">${(S.cfg.scenes || []).map((sc, i) => `<button class="btn sm ${sc.style === 'dark' ? 'dark' : 'soft'}" data-act="scene" data-i="${i}">${esc(sc.name)}</button>`).join('')}</div>
-        <div class="small muted" style="font-weight:600">Tocá un punto del plano para prender o apagar</div>
+        <div class="small muted" style="font-weight:600">Tocá un punto para prender o apagar · tocá el plano para agrandarlo</div>
       </div>
     </section>
     <div class="side">
@@ -603,8 +641,8 @@ function renderLayer() {
       const days = S.forecast.slice(0, 7);
       const lo = Math.min(...days.map((d) => d.templow ?? d.temperature)), hi = Math.max(...days.map((d) => d.temperature));
       body = `<div class="wnow">${w ? weatherIcon(w.state, 64) : ''}<div class="grow"><div class="wt">${w ? Math.round(w.attributes.temperature) + '°' : ''}</div><div class="wc">${w ? esc(COND[w.state] || w.state) : ''}${w && w.attributes.humidity != null ? ` · Humedad ${Math.round(w.attributes.humidity)}%` : ''}${w && w.attributes.wind_speed != null ? ` · Viento ${Math.round(w.attributes.wind_speed)} km/h` : ''}</div></div></div>
-        ${hours.length ? `<div class="hours">${hours.map((h) => { const d = new Date(h.datetime); return `<div class="hr"><span>${pad2(d.getHours())} h</span>${weatherIcon(h.condition, 28)}<b>${Math.round(h.temperature)}°</b>${h.precipitation_probability ? `<em>${Math.round(h.precipitation_probability)}%</em>` : '<em>&nbsp;</em>'}</div>`; }).join('')}</div>` : ''}
-        <div class="wlist">${days.map((d, i) => { const dt = new Date(d.datetime); const a = d.templow ?? d.temperature, b = d.temperature; const l = ((a - lo) / Math.max(1, hi - lo)) * 100, r = ((b - lo) / Math.max(1, hi - lo)) * 100; return `<div class="wrow"><span class="dn">${i === 0 ? 'Hoy' : dayShort(dt)}</span>${weatherIcon(d.condition, 30)}<em>${d.precipitation_probability ? Math.round(d.precipitation_probability) + '%' : ''}</em><small>${d.templow != null ? Math.round(d.templow) + '°' : ''}</small><div class="bar"><i style="left:${l}%;width:${Math.max(6, r - l)}%"></i></div><b>${Math.round(b)}°</b></div>`; }).join('')}</div>
+        ${hours.length ? `<div class="hours">${hours.map((h) => { const d = new Date(h.datetime); return `<div class="hr"><span>${pad2(d.getHours())} h</span>${weatherIcon(h.condition, 28)}<b>${Math.round(h.temperature)}°</b><em class="rp${(rainHour(h) || {}).p >= 50 ? ' hi' : ''}">${rainTxt(rainHour(h)) || '&nbsp;'}</em></div>`; }).join('')}</div>` : ''}
+        <div class="wlist">${days.map((d, i) => { const dt = new Date(d.datetime); const a = d.templow ?? d.temperature, b = d.temperature; const l = ((a - lo) / Math.max(1, hi - lo)) * 100, r = ((b - lo) / Math.max(1, hi - lo)) * 100; return `<div class="wrow"><span class="dn">${i === 0 ? 'Hoy' : dayShort(dt)}</span>${weatherIcon(d.condition, 30)}<em class="rp${(rainDay(d) || {}).p >= 50 ? ' hi' : ''}">${rainTxt(rainDay(d))}</em><small>${d.templow != null ? Math.round(d.templow) + '°' : ''}</small><div class="bar"><i style="left:${l}%;width:${Math.max(6, r - l)}%"></i></div><b>${Math.round(b)}°</b></div>`; }).join('')}</div>
         <button class="btn ghost" data-act="close">Cerrar</button>`;
     } else if (m.type === 'timer') {
       body = `<h2>Temporizador</h2>
@@ -614,8 +652,7 @@ function renderLayer() {
     } else if (m.type === 'camera') {
       body = `<h2>${esc(fname(m.ent))}</h2><img src="${camUrl(m.ent)}" alt="" style="width:100%;border-radius:16px;background:#000;min-height:200px"><button class="btn ghost" data-act="close">Cerrar</button>`;
     } else if (m.type === 'vacuum') {
-      const v = ha.states[m.ent];
-      body = `<h2>Martita</h2><p class="muted" style="margin:0;font-weight:800">${esc(v ? vacText(v) : '')}</p><div class="row2"><button class="btn ok" data-act="vac" data-cmd="start">A limpiar</button><button class="btn ghost" data-act="vac" data-cmd="return_to_base">A la base</button></div><button class="btn ghost" data-act="close">Cerrar</button>`;
+      body = vacuumModal(m);
     } else if (m.type === 'event') {
       const f = m.f;
       const writable = (S.cfg.calendars || []).filter((c) => ha.states[c]);
@@ -628,7 +665,7 @@ function renderLayer() {
     } else {
       body = tareasModal(m);
     }
-    h += `<div class="overlay" data-act="overlay"><div class="modal">${body}</div></div>`;
+    h += m.type === 'plano' ? planoZoomHtml(m) : `<div class="overlay" data-act="overlay"><div class="modal">${body}</div></div>`;
   }
   if (S.saver) {
     const n = new Date();
@@ -637,7 +674,82 @@ function renderLayer() {
     h += `<div class="saver" data-act="wake"><div class="big" data-clock>${hhmm(n)}</div><div class="d">${esc(cap(n.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}${w ? ` · ${Math.round(w.attributes.temperature)}° ${esc(COND[w.state] || '')}` : ''}</div>${next ? `<div class="n">${esc(next.summary)} · ${next.start.toDateString() === n.toDateString() ? hhmm(next.start) : next.start.toLocaleDateString('es-AR', { weekday: 'long' }) + ' ' + hhmm(next.start)}</div>` : ''}<div style="margin-top:30px;color:#646B7A;font-weight:600">Tocá para usar</div></div>`;
   }
   if (S.alarm) h += `<div class="alarm" data-act="alarm-off"><div class="big">¡Terminó el temporizador!</div><div style="font-size:24px;font-weight:800">${esc(S.timer ? S.timer.label : '')}</div><button class="btn dark" style="min-height:70px;font-size:22px;padding:0 40px">Listo</button></div>`;
+  const sc = $layer.querySelector('.pz-scroll');
+  const keep = sc && sc.scrollWidth ? [(sc.scrollLeft + sc.clientWidth / 2) / sc.scrollWidth, (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight] : null;
   $layer.innerHTML = h;
+  const sc2 = $layer.querySelector('.pz-scroll');
+  if (sc2) {
+    const [cx, cy] = keep || [0.5, 0.5];
+    sc2.scrollLeft = cx * sc2.scrollWidth - sc2.clientWidth / 2;
+    sc2.scrollTop = cy * sc2.scrollHeight - sc2.clientHeight / 2;
+  }
+}
+function planoZoomHtml(m) {
+  const z = m.zoom || 1;
+  const baseW = Math.min(innerWidth - 40, (innerHeight - 100) * PLANO_W / PLANO_H);
+  return `<div class="overlay pzo">
+    <div class="pz-bar"><b>Plano de la casa</b><span class="grow"></span>
+      <button class="iconbtn" data-act="pz" data-d="-1" ${z <= 1 ? 'disabled' : ''} aria-label="Achicar">−</button><span class="pz-z">${Math.round(z * 100)}%</span><button class="iconbtn" data-act="pz" data-d="1" ${z >= 3 ? 'disabled' : ''} aria-label="Agrandar">+</button>
+      <button class="btn sm ghost" data-act="close">Cerrar</button></div>
+    <div class="pz-scroll"><div class="pz-inner" style="width:${Math.round(baseW * z)}px">${renderPlanoSVG(puntoState)}</div></div>
+  </div>`;
+}
+
+/* ---------------- Martita */
+const VAC_WORDS = { smart: 'Inteligente', auto: 'Automático', wall_follow: 'Por los bordes', edge: 'Bordes', spiral: 'Espiral', single: 'Una pasada', zone: 'Por zona', part: 'Parcial', pose: 'Un punto', chargego: 'Volver a la base', random: 'Al azar', mop: 'Trapear', gentle: 'Suave', quiet: 'Silenciosa', low: 'Baja', normal: 'Normal', mid: 'Media', medium: 'Media', standard: 'Normal', strong: 'Fuerte', high: 'Alta', max: 'Máxima', turbo: 'Turbo', closed: 'Apagada', off: 'Apagada', on: 'Prendida', charge_done: 'Carga completa', charging: 'Cargando', standby: 'En espera', sleep: 'Durmiendo', cleaning: 'Limpiando', goto_charge: 'Volviendo a cargar', paused: 'En pausa', docked: 'En la base', idle: 'Esperando', returning: 'Volviendo', error: 'Error', fault: 'Falla' };
+const vacWord = (x) => VAC_WORDS[String(x).toLowerCase()] || cap(String(x).replace(/_/g, ' '));
+async function openVac(ent, back) {
+  S.vacErr = ''; S.modal = { type: 'vacuum', ent, back }; renderLayer();
+  if (S.vacRel[ent]) return;
+  let rel = [];
+  try {
+    const list = await ha.send({ type: 'config/entity_registry/list' });
+    const me = list.find((e) => e.entity_id === ent);
+    if (me && me.device_id) rel = list.filter((e) => e.device_id === me.device_id && e.entity_id !== ent && !e.disabled_by && !e.hidden_by).map((e) => e.entity_id);
+  } catch {}
+  if (!rel.length) { const base = ent.split('.')[1] + '_'; rel = Object.keys(ha.states).filter((id) => id.split('.')[1].startsWith(base)); }
+  S.vacRel[ent] = rel;
+  if (S.modal && S.modal.type === 'vacuum') renderLayer();
+}
+async function vacCall(cmd, data = {}) {
+  const ent = (S.modal && S.modal.type === 'vacuum' && S.modal.ent) || puntoEntity('martita'); if (!ent) return;
+  S.vacErr = '';
+  try {
+    await ha.callService('vacuum', cmd, data, { entity_id: ent });
+    const msg = { start: 'Martita sale a limpiar', return_to_base: 'Martita vuelve a la base', pause: 'Martita en pausa', stop: 'Martita se detuvo', locate: 'Martita va a hacer ruido para que la encuentres', clean_spot: 'Martita limpia un punto', set_fan_speed: 'Potencia cambiada', turn_on: 'Martita encendida' }[cmd] || 'Listo';
+    toast(msg);
+  } catch (e) { S.vacErr = e.message; toast('Martita: ' + e.message, true); }
+  if (S.modal && S.modal.type === 'vacuum') renderLayer();
+}
+function vacuumModal(m) {
+  const v = ha.states[m.ent];
+  if (!v) return '<h2>Martita</h2><div class="empty">Sin conexión</div><button class="btn ghost" data-act="close">Cerrar</button>';
+  const f = v.attributes.supported_features || 0;
+  const has = (b) => (f & b) !== 0;
+  const b = (cmd, label, cls = 'ghost') => `<button class="btn ${cls}" data-act="vac" data-cmd="${cmd}">${label}</button>`;
+  const acts = [
+    has(8192) ? b('start', '▶ Empezar', 'ok') : has(1) ? b('turn_on', '▶ Encender', 'ok') : b('start', '▶ Empezar', 'ok'),
+    has(4) && b('pause', '❚❚ Pausa'), has(8) && b('stop', '■ Parar'), (has(16) || !f) && b('return_to_base', '⌂ A la base'),
+    has(1024) && b('clean_spot', '◎ Limpiar un punto'), has(512) && b('locate', '🔊 Buscar'),
+  ].filter(Boolean).join('');
+  const relSt = (S.vacRel[m.ent] || []).map((id) => ha.states[id]).filter(Boolean);
+  const fanDup = relSt.some((s) => s.entity_id.startsWith('select.') && JSON.stringify(s.attributes.options || []) === JSON.stringify(v.attributes.fan_speed_list || []));
+  const fans = has(32) && !fanDup && (v.attributes.fan_speed_list || []).length ? `<div class="field">Potencia<div class="pills">${v.attributes.fan_speed_list.map((x) => `<button class="${x === v.attributes.fan_speed ? 'on' : ''}" data-act="vac-fan" data-v="${esc(x)}">${esc(vacWord(x))}</button>`).join('')}</div></div>` : '';
+  const rel = (S.vacRel[m.ent] || []).map((id) => ha.states[id]).filter(Boolean);
+  const nm = (s) => { const n = s.attributes.friendly_name || s.entity_id; const base = (v.attributes.friendly_name || '').trim(); return base && n.toLowerCase().startsWith(base.toLowerCase()) ? cap(n.slice(base.length).trim() || n) : n; };
+  const sel = rel.filter((s) => s.entity_id.startsWith('select.')).map((s) => `<div class="field">${esc(nm(s))}<div class="pills">${(s.attributes.options || []).map((o) => `<button class="${o === s.state ? 'on' : ''}" data-act="vac-sel" data-id="${s.entity_id}" data-v="${esc(o)}">${esc(vacWord(o))}</button>`).join('')}</div></div>`).join('');
+  const sw = rel.filter((s) => /^(switch|light)\./.test(s.entity_id)).map((s) => `<button class="tile sm${s.state === 'on' ? ' on' : ''}" data-act="vac-sw" data-id="${s.entity_id}"><span class="lbl">${esc(nm(s))}</span><span class="st">${s.state === 'on' ? 'ON' : 'OFF'}</span></button>`).join('');
+  const btns = rel.filter((s) => s.entity_id.startsWith('button.')).map((s) => `<button class="btn sm ghost" data-act="vac-btn" data-id="${s.entity_id}">${esc(nm(s))}</button>`).join('');
+  const sens = rel.filter((s) => /^(sensor|binary_sensor)\./.test(s.entity_id) && !['unknown', 'unavailable'].includes(s.state)).map((s) => `<div class="vstat"><small>${esc(nm(s))}</small><b>${esc(vacWord(s.state))}${s.attributes.unit_of_measurement ? ' ' + esc(s.attributes.unit_of_measurement) : ''}</b></div>`).join('');
+  return `<h2>Martita</h2>
+    <p class="muted" style="margin:0;font-weight:700">${esc(vacText(v))}${v.attributes.status ? ' · ' + esc(vacWord(v.attributes.status)) : ''}</p>
+    ${S.vacErr ? `<div class="verr"><b>Home Assistant respondió:</b> ${esc(S.vacErr)}</div>` : ''}
+    <div class="vacts">${acts}</div>
+    ${fans}${sel}
+    ${sw ? `<div class="tiles two">${sw}</div>` : ''}
+    ${btns ? `<div class="pills">${btns}</div>` : ''}
+    ${sens ? `<div class="vstats">${sens}</div>` : ''}
+    <button class="btn ghost" data-act="close">Cerrar</button>`;
 }
 
 /* ================================================================ toast */
@@ -651,7 +763,18 @@ function toast(msg, bad = false) {
 /* ================================================================ acciones */
 const A = {
   noop() {},
-  close() { S.modal = null; S.pinCb = null; renderLayer(); },
+  close() { S.modal = (S.modal && S.modal.back) || null; S.pinCb = null; renderLayer(); },
+  'plano-zoom'() { S.modal = { type: 'plano', zoom: 1 }; renderLayer(); },
+  pz(ds) {
+    const Z = [1, 1.5, 2, 2.5, 3];
+    const i = Math.max(0, Math.min(Z.length - 1, Z.indexOf(S.modal.zoom) + (+ds.d)));
+    S.modal.zoom = Z[i]; renderLayer();
+  },
+  'vac-open'() { const ent = puntoEntity('martita'); if (ent && ha.states[ent]) openVac(ent, null); },
+  async 'vac-fan'(ds) { await vacCall('set_fan_speed', { fan_speed: ds.v }); },
+  async 'vac-sel'(ds) { try { await ha.callService('select', 'select_option', { option: ds.v }, { entity_id: ds.id }); toast('Listo'); } catch (e) { S.vacErr = e.message; toast('Martita: ' + e.message, true); renderLayer(); } },
+  async 'vac-sw'(ds) { try { await ha.callService(ds.id.split('.')[0], 'toggle', {}, { entity_id: ds.id }); } catch (e) { S.vacErr = e.message; toast('Martita: ' + e.message, true); renderLayer(); } },
+  async 'vac-btn'(ds) { try { await ha.callService('button', 'press', {}, { entity_id: ds.id }); toast('Listo'); } catch (e) { S.vacErr = e.message; toast('Martita: ' + e.message, true); renderLayer(); } },
   overlay(ds, el, e) { if (e.target === el && S.modal && !(S.modal.type === 'newpin' && S.modal.kidIdx === undefined && !S.modal.change)) A.close(); },
   wake() { S.saver = false; renderLayer(); },
   'alarm-off'() { S.alarm = false; S.timer = null; clearInterval(alarmInt); render(); },
@@ -669,11 +792,7 @@ const A = {
     for (const e of ents) await setEntity(e, false);
     toast('Luces apagadas');
   },
-  async vac(ds) {
-    const ent = puntoEntity('martita'); if (!ent) return;
-    try { await ha.callService('vacuum', ds.cmd, {}, { entity_id: ent }); toast(ds.cmd === 'start' ? 'Martita sale a limpiar' : 'Martita vuelve a la base'); } catch (e) { toast(e.message, true); }
-    if (S.modal && S.modal.type === 'vacuum') { S.modal = null; renderLayer(); }
-  },
+  async vac(ds) { await vacCall(ds.cmd); },
   async tv(ds) {
     const s = ha.states[ds.id];
     const data = ds.cmd === 'volume_mute' ? { is_volume_muted: !(s && s.attributes.is_volume_muted) } : {};
@@ -773,7 +892,7 @@ function pinComplete() {
     if (kk && kk.pin && pinHash(S.pinBuf) === kk.pin) { const cb = S.pinCb; S.modal = null; S.pinCb = null; renderLayer(); if (cb) cb(); return; }
     if (!S.cfg.pinHash || pinHash(S.pinBuf) === S.cfg.pinHash) {
       S.unlockedUntil = Date.now() + 120000;
-      const cb = S.pinCb; S.modal = null; S.pinCb = null; renderLayer(); if (cb) cb();
+      const cb = S.pinCb; S.modal = m.back || null; S.pinCb = null; renderLayer(); if (cb) cb();
     } else { S.pinBuf = ''; renderLayer(); shake(); }
   }
 }
@@ -1033,13 +1152,19 @@ function viewKid(k) {
   </div>`;
 }
 
-/* ---------------- mini tarjeta en Inicio */
+/* ---------------- tarjeta de chicos en Inicio */
 function kidsMini() {
   if (!S.t || !S.t.kids.length) return '';
   const n = pendApprovals();
   return `<section class="card kmini">
-    <div class="card-h"><h2>Chicos</h2>${n ? `<button class="small" style="font-weight:800;color:var(--amber)" data-act="t-approve">${n} para aprobar →</button>` : '<span>tareas de hoy</span>'}</div>
-    <div class="kmrow">${S.t.kids.map((k) => { const p = obligProgress(k.id); return `<button class="km" data-act="kid-open" data-id="${k.id}" style="--kc:${k.color}">${avatar(k, 46)}<div class="grow"><b>${esc(k.name)}</b><span class="small">★ ${kidStars(k.id)} · ${p.total ? `${p.done}/${p.total}` : '—'}</span></div></button>`; }).join('')}</div>
+    <div class="card-h"><h2>Chicos</h2>${n ? `<button class="small" style="font-weight:800;color:var(--amber)" data-act="t-approve">${n} para aprobar →</button>` : '<span>obligatorias de hoy</span>'}</div>
+    <div class="kmrow">${S.t.kids.map((k) => {
+      const p = obligProgress(k.id), sk = kidStreak(k.id);
+      const pct = p.total ? Math.round((p.done / p.total) * 100) : 100;
+      return `<button class="km" data-act="kid-open" data-id="${k.id}" style="--kc:${k.color}">${avatar(k, 50)}
+        <div class="grow"><div class="kmh"><b>${esc(k.name)}</b><span class="stars sm">★ ${kidStars(k.id)}</span>${sk ? `<span class="streak sm">🔥 ${sk}</span>` : ''}<span class="kmn">${p.total ? (p.done >= p.total ? '¡Listo!' : `${p.done}/${p.total}`) : '—'}</span></div>
+        <div class="prog"><i style="width:${pct}%"></i></div></div></button>`;
+    }).join('')}</div>
   </section>`;
 }
 

@@ -5,17 +5,17 @@
 const PLANO_W = 1051, PLANO_H = 1131;
 const PLANO_PUNTOS = [
   { id: 'parque', label: 'Reflectores parque', kind: 'light', match: ['reflector', 'parque'], domains: ['light', 'switch'],
-    points: [[515, 336], [610, 336], [705, 336]], labelAt: [610, 384] },
+    points: [[345, 383], [422, 341], [515, 336], [610, 336], [705, 336], [757, 336]], labelAt: [590, 384] },
   { id: 'pileta_luz', label: 'Luz pileta', kind: 'light', match: ['luz pileta'], domains: ['light', 'switch'],
-    points: [[520, 262], [690, 262]], labelAt: [605, 300] },
+    points: [[518, 216], [687, 216]], labelAt: [603, 180] },
   { id: 'contrafrente', label: 'Contrafrente', kind: 'light', match: ['contrafrente'], domains: ['light', 'switch'],
     points: [[70, 405], [180, 405], [290, 405]], labelAt: [180, 380] },
   { id: 'frente', label: 'Luz frente', kind: 'light', match: ['luz frente', 'frente'], domains: ['light', 'switch'],
-    points: [[115, 878], [232, 925], [232, 990]], labelAt: [120, 912] },
-  { id: 'filtro', label: 'Filtro pileta', kind: 'pump', match: ['filtro'], domains: ['switch', 'light'], protected: true,
-    points: [[905, 330]], labelAt: [905, 384] },
+    points: [[113, 875], [187, 873], [235, 831]], labelAt: [160, 912] },
+  { id: 'filtro', label: 'Filtro pileta', kind: 'pump', icon: 'motor', match: ['filtro'], domains: ['switch', 'light'], protected: true,
+    points: [[730, 309]], labelAt: [700, 300], anchor: 'end' },
   { id: 'bomba', label: 'Bomba de agua', kind: 'pump', match: ['bomba sum', 'bomba'], domains: ['switch', 'light'], protected: true,
-    points: [[395, 232]], labelAt: [395, 200] },
+    points: [[303, 230]], labelAt: [303, 198] },
   { id: 'martita', label: 'Martita', kind: 'vacuum', match: ['martita'], domains: ['vacuum'],
     points: [[185, 735]], labelAt: [185, 772] },
   { id: 'cam_quincho', label: 'Cámara quincho', kind: 'camera', match: ['ljv', 'quincho'], domains: ['camera'],
@@ -54,6 +54,7 @@ const ICONS = {
   light: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/>',
   pump: '<path d="M12 3s-6 6.5-6 11a6 6 0 0 0 12 0c0-4.5-6-11-6-11z"/>',
   vacuum: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 4v3"/>',
+  motor: '<rect x="3" y="9" width="12" height="10" rx="2.5"/><circle cx="9" cy="14" r="2.2"/><path d="M15 12h3V7h3M7 9V6h4v3"/>',
   camera: '<rect x="3" y="7" width="13" height="10" rx="2"/><path d="M16 11l5-3v8l-5-3"/>',
 };
 
@@ -74,7 +75,7 @@ function renderPlanoSVG(stateOf, opts = {}) {
     for (const [x, y] of p.points) {
       pts += `<circle cx="${x}" cy="${y}" r="34" fill="transparent"/>` +
         `<circle cx="${x}" cy="${y}" r="21" fill="${fill}" stroke="${stroke}" stroke-width="2.5"/>` +
-        `<g transform="translate(${x - 12},${y - 12})" fill="none" stroke="${ic}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS[p.kind]}</g>`;
+        `<g transform="translate(${x - 12},${y - 12})" fill="none" stroke="${ic}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS[p.icon || p.kind]}</g>`;
     }
     if (opts.labels !== false) {
       const [lx, ly] = p.labelAt;

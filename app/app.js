@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.7.0';
+const VERSION = '0.8.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -45,6 +45,7 @@ const SVG = {
   cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   tv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></svg>',
   music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12l-5 5H4z"/><path d="M14 21v-5h5"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
   timer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg>',
@@ -87,6 +88,8 @@ const S = {
   rain: { day: {}, hour: {} }, geo: null, vacRel: {},
   confirm: null, runs: {}, calView: 'lista', calMonth: null, calDay: null, monthEvents: [], monthKey: '',
   music: { station: null, title: '', playing: false, lastRef: null }, musicEdit: false,
+  board: [], photos: [], photosAt: 0, photoIdx: 0, photoAt: 0,
+  ytResults: [], ytQuery: '', ytLoading: false, ytError: '',
 };
 
 /* ================================================================ arranque */
@@ -116,6 +119,8 @@ async function boot() {
     S.view = 'main';
   }
   if (S.cfg && !S.cfg.stations) { S.cfg.stations = defaultStations(); S.cfg.musicVol = 60; saveCfg(false); }
+  await loadBoard();
+  if (S.cfg && S.cfg.photos) loadPhotos();
   render();
   refreshAll();
 }
@@ -129,7 +134,8 @@ function autoConfig() {
     v: 1,
     family: 'Nuestra casa',
     pinHash: null,
-    stations: defaultStations(), musicVol: 60,
+    stations: defaultStations(), musicVol: 60, ytKey: '',
+    photos: false,
     calendars: ha.entities('calendar').map((e) => e.entity_id),
     shopping, pendientes: pend,
     weather: (ha.entities('weather')[0] || {}).entity_id || '',
@@ -371,7 +377,7 @@ function fmtDur(min) { const t = Math.round(min * 60); const h = Math.floor(t / 
 /* ================================================================ protector de pantalla */
 setInterval(() => {
   const min = (S.cfg && S.cfg.saverMin) || 0;
-  if (S.view === 'main' && min > 0 && !S.saver && !S.modal && !S.alarm && Date.now() - S.lastTouch > min * 60000) { S.saver = true; renderLayer(); }
+  if (S.view === 'main' && min > 0 && !S.saver && !S.modal && !S.alarm && Date.now() - S.lastTouch > min * 60000) { S.saver = true; S.photoAt = Date.now(); if (S.cfg.photos && (!S.photos.length || Date.now() - (S.photosAt || 0) > 600000)) loadPhotos().then(() => { if (S.saver) renderLayer(); }); renderLayer(); }
   // reloj y temporizador
   const nn = new Date();
   if (S.cfg && S.cfg.alarms && !S.alarm) {
@@ -398,6 +404,11 @@ setInterval(() => {
     renderLayer();
   }
   if (S.kid && !S.modal && Date.now() - S.lastTouch > 90000) { S.kid = null; render(); }
+  if (S.saver && S.photos.length > 1 && Date.now() - (S.photoAt || 0) > 12000) {
+    S.photoIdx = (S.photoIdx + 1) % S.photos.length; S.photoAt = Date.now();
+    const img = document.getElementById('saverimg');
+    if (img) { img.style.opacity = '0'; setTimeout(() => { img.src = S.photos[S.photoIdx]; img.style.opacity = '1'; }, 450); } else renderLayer();
+  }
   tickClock();
 }, 1000);
 function tickClock() {
@@ -454,7 +465,7 @@ function header() {
 }
 
 function nav() {
-  const it = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map], ['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['musica', 'Música', SVG.music], ['teles', 'Teles', SVG.tv]];
+  const it = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map], ['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['mensajes', 'Mensajes', SVG.note], ['musica', 'Música', SVG.music], ['teles', 'Teles', SVG.tv]];
   return `<nav class="nav">${it.map(([id, l, ic]) => `<button class="${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${ic}<span>${l}</span>${id === 'tareas' && pendApprovals() ? `<em class="bdg">${pendApprovals()}</em>` : ''}</button>`).join('')}</nav>`;
 }
 
@@ -465,6 +476,7 @@ function viewTab() {
     case 'calendario': return viewCalendario();
     case 'teles': return viewTeles();
     case 'musica': return viewMusica();
+    case 'mensajes': return viewMensajes();
     case 'ajustes': return viewAjustes();
     case 'tareas': return viewTareas();
     case 'tareas-ajustes': return S.tf ? viewTareasAjustes() : viewTareas();
@@ -761,6 +773,8 @@ function viewAjustes() {
       <div class="card-h"><h2>General</h2><span>v${VERSION}</span></div>
       <label class="field">Nombre de la casa<input data-f="family" value="${esc(f.family)}"></label>
       <label class="field">Protector de pantalla (minutos sin tocar, 0 = nunca)<input data-f="saverMin" inputmode="numeric" value="${esc(f.saverMin)}"></label>
+      <label class="checks"><label><input type="checkbox" data-fb="photos" ${f.photos ? 'checked' : ''}>Mostrar fotos de la familia en el protector</label></label>
+      ${f.photos ? '<p class="small muted" style="font-weight:600;margin:0">Subí las fotos en Home Assistant → Multimedia (Media) → carpeta Local. Aparecen solas en el protector.</p>' : ''}
       <div class="row2"><label class="field">Bomba de agua: si la prenden desde otro lado, apagar a los (min, 0 = no)<input data-fg="bomba" inputmode="numeric" value="${esc(guardMinF(f, 'bomba'))}"></label><label class="field">Filtro pileta: ídem (min, 0 = no)<input data-fg="filtro" inputmode="numeric" value="${esc(guardMinF(f, 'filtro'))}"></label></div>
       <label class="field">Lista de compras<select data-f="shopping">${opts('todo', f.shopping)}</select></label>
       <label class="field">Pendientes de la casa<select data-f="pendientes">${opts('todo', f.pendientes)}</select></label>
@@ -839,6 +853,8 @@ function renderLayer() {
         <div class="row2"><label class="field">Día<input type="date" data-ef="date" value="${esc(f.date)}"></label><label class="field">Hora<input type="time" data-ef="time" value="${esc(f.time)}"></label><label class="field">Dura (min)<input data-ef="dur" inputmode="numeric" value="${esc(f.dur)}"></label></div>
         <label class="checks"><label><input type="checkbox" data-ef="allDay" ${f.allDay ? 'checked' : ''}>Todo el día</label></label>
         <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="ev-save">Guardar</button></div>`;
+    } else if (m.type === 'note-edit') {
+      body = noteModal(m);
     } else if (m.type === 'music-save') {
       body = musicModal(m);
     } else if (m.type === 'pump-on') {
@@ -872,7 +888,14 @@ function renderLayer() {
     const n = new Date();
     const w = S.cfg && S.cfg.weather && ha.states[S.cfg.weather];
     const next = S.events.find((e) => !e.allDay && e.start > n);
-    h += `<div class="saver" data-act="wake"><div class="big" data-clock>${hhmm(n)}</div><div class="d">${esc(cap(n.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}${w ? ` · ${Math.round(w.attributes.temperature)}° ${esc(COND[w.state] || '')}` : ''}</div>${next ? `<div class="n">${esc(next.summary)} · ${next.start.toDateString() === n.toDateString() ? hhmm(next.start) : next.start.toLocaleDateString('es-AR', { weekday: 'long' }) + ' ' + hhmm(next.start)}</div>` : ''}<div style="margin-top:30px;color:#646B7A;font-weight:600">Tocá para usar</div></div>`;
+    const photo = S.photos.length ? S.photos[S.photoIdx % S.photos.length] : '';
+    const pinned = (S.board || []).filter((m) => m.pinned).slice(0, 4);
+    h += `<div class="saver${photo ? ' hasph' : ''}" data-act="wake">
+      ${photo ? `<div class="saver-bg"><img id="saverimg" src="${photo}" alt=""></div><div class="saver-scrim"></div>` : ''}
+      <div class="saver-main"><div class="big" data-clock>${hhmm(n)}</div><div class="d">${esc(cap(n.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}${w ? ` · ${Math.round(w.attributes.temperature)}° ${esc(COND[w.state] || '')}` : ''}</div>${next ? `<div class="n">${esc(next.summary)} · ${next.start.toDateString() === n.toDateString() ? hhmm(next.start) : next.start.toLocaleDateString('es-AR', { weekday: 'long' }) + ' ' + hhmm(next.start)}</div>` : ''}</div>
+      ${pinned.length ? `<div class="saver-notes">${pinned.map((m) => { const c = boardColor(m.color); return `<div class="snote" style="--nb:${c[1]};--nf:${c[2]}">${esc(m.text)}${m.author ? `<b>${esc(m.author)}</b>` : ''}</div>`; }).join('')}</div>` : ''}
+      <div class="saver-hint">Tocá para usar</div>
+    </div>`;
   }
   if (S.alarm) h += `<div class="alarm" data-act="alarm-off"><div class="big">${esc((S.alarmMsg || {}).title || '¡Terminó el temporizador!')}</div><div style="font-size:26px;font-weight:800">${esc((S.alarmMsg || {}).label || '')}</div><button class="btn dark" style="min-height:70px;font-size:22px;padding:0 40px">Listo</button></div>`;
   const om = $layer.querySelector('.overlay:not(.confirm) .modal');
@@ -1096,6 +1119,9 @@ const A = {
     saveCfg(false);
   },
   'music-save'() { S.modal = { type: 'music-save', f: { name: '', emoji: '🎵', ref: S.music.lastRef } }; renderLayer(); },
+  'yt-play'(ds) { S.music.station = null; S.music.lastRef = { kind: 'video', ref: ds.id }; S.music.title = ds.title || 'YouTube'; S.music.playing = true; ytPlayRef('video', ds.id); render(); },
+  'yt-save'(ds) { S.modal = { type: 'music-save', f: { name: ds.title || '', emoji: '🎵', ref: { kind: 'video', ref: ds.id } } }; renderLayer(); },
+  'yt-key-edit'() { S.cfg.ytKey = ''; S.ytResults = []; S.ytQuery = ''; saveCfg(false); render(); },
   'ms-ok'() {
     const f = S.modal.f; if (!f.ref) { S.modal = null; renderLayer(); return; }
     if (!(f.name || '').trim()) { toast('Poné un nombre', true); return; }
@@ -1104,6 +1130,19 @@ const A = {
     S.music.station = st.id; S.music.title = (st.emoji ? st.emoji + ' ' : '') + st.name;
     S.modal = null; saveCfg(false); render(); toast('Estación guardada');
   },
+  'note-new'() { S.modal = { type: 'note-edit', isNew: true, id: uid(), f: { text: '', author: '', color: 'amarillo', pinned: false } }; renderLayer(); },
+  'note-edit'(ds) { const m = (S.board || []).find((x) => x.id === ds.id); if (!m) return; S.modal = { type: 'note-edit', isNew: false, id: m.id, f: { text: m.text, author: m.author || '', color: m.color || 'amarillo', pinned: !!m.pinned } }; renderLayer(); },
+  'note-who'(ds) { S.modal.f.author = ds.a; renderLayer(); },
+  'note-color'(ds) { S.modal.f.color = ds.c; renderLayer(); },
+  'note-ok'() {
+    const m = S.modal, f = m.f;
+    if (!(f.text || '').trim()) { toast('Escribí el mensaje', true); return; }
+    S.modal = null; renderLayer();
+    boardMutate((b) => { const i = b.findIndex((x) => x.id === m.id); const base = { id: m.id, text: f.text.trim(), author: (f.author || '').trim(), color: f.color || 'amarillo', pinned: !!f.pinned }; if (i >= 0) b[i] = { ...base, at: b[i].at }; else b.push({ ...base, at: Date.now() }); });
+  },
+  'note-del'(ds) { boardMutate((b) => { const i = b.findIndex((x) => x.id === ds.id); if (i >= 0) b.splice(i, 1); }); },
+  'note-del-modal'(ds) { S.modal = null; renderLayer(); boardMutate((b) => { const i = b.findIndex((x) => x.id === ds.id); if (i >= 0) b.splice(i, 1); }); },
+  'note-pin'(ds) { boardMutate((b) => { const m = b.find((x) => x.id === ds.id); if (m) m.pinned = !m.pinned; }); },
   'timer-start'(ds) { startTimer(+ds.m); toast(`Temporizador: ${ds.m} min`); },
   'timer-add'(ds) { if (S.timer) S.timer.end += (+ds.m) * 60000; tickClock(); },
   'timer-stop'() { S.timer = null; S.modal = null; render(); },
@@ -1116,8 +1155,10 @@ const A = {
     f.saverMin = Math.max(0, parseInt(f.saverMin, 10) || 0);
     f.pumpGuard = { bomba: Math.max(0, parseInt(guardMinF(f, 'bomba'), 10) || 0), filtro: Math.max(0, parseInt(guardMinF(f, 'filtro'), 10) || 0) };
     f.countdowns = f.countdowns.filter((c) => c.title && c.date);
+    f.photos = !!f.photos;
     S.cfg = f; S.form = null;
     await saveCfg();
+    if (S.cfg.photos) loadPhotos(); else S.photos = [];
     S.tab = 'inicio'; render(); refreshAll();
   },
   'cd-add'() { S.form.countdowns.push({ title: '', date: '' }); render(); },
@@ -1745,32 +1786,61 @@ function placeMusic() {
 }
 window.addEventListener('resize', placeMusic);
 
+function decodeEnt(t) { const d = document.createElement('textarea'); d.innerHTML = String(t || ''); return d.value; }
+async function ytSearch(q) {
+  const key = S.cfg.ytKey; if (!key) return;
+  S.ytLoading = true; S.ytQuery = q; S.ytError = ''; render();
+  try {
+    const u = `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=16&safeSearch=moderate&videoEmbeddable=true&q=${encodeURIComponent(q)}&key=${encodeURIComponent(key)}`;
+    const r = await fetch(u); const j = await r.json();
+    if (j.error) { S.ytError = j.error.message || 'Error de YouTube'; S.ytResults = []; }
+    else {
+      S.ytResults = (j.items || []).filter((it) => it.id && it.id.videoId).map((it) => ({ id: it.id.videoId, title: decodeEnt(it.snippet.title), channel: decodeEnt(it.snippet.channelTitle), thumb: ((it.snippet.thumbnails || {}).medium || (it.snippet.thumbnails || {}).default || {}).url || '' }));
+    }
+  } catch (e) { S.ytError = 'No se pudo buscar (revisá internet o la clave)'; S.ytResults = []; }
+  S.ytLoading = false; render();
+}
 function viewMusica() {
   ytLoad();
   const sts = S.cfg.stations || [];
   const cur = sts.find((s) => s.id === S.music.station);
   const live = !!(S.music.station || S.music.lastRef);
   const vol = musicVol();
+  const hasKey = !!S.cfg.ytKey;
+  let search;
+  if (!hasKey) {
+    search = `<div class="ytsetup">
+      <p class="small muted" style="font-weight:600;margin:0">Para buscar y reproducir cualquier cosa de YouTube hace falta una clave gratuita de Google (te paso los pasos en el chat). Se guarda solo en tu casa.</p>
+      <form class="add" data-form="yt-key"><input id="ytkeyin" placeholder="Pegá acá la clave de API de YouTube" autocomplete="off"><button class="btn" type="submit">Guardar</button></form>
+    </div>`;
+  } else {
+    const res = S.ytLoading ? '<div class="empty">Buscando…</div>'
+      : S.ytError ? `<div class="empty" style="color:#FCA5A5">${esc(S.ytError)}</div>`
+      : S.ytResults.length ? S.ytResults.map((r) => `<div class="yres${S.music.lastRef && S.music.lastRef.ref === r.id ? ' on' : ''}" data-act="yt-play" data-id="${r.id}" data-title="${esc(r.title)}">${r.thumb ? `<img src="${esc(r.thumb)}" alt="" loading="lazy">` : '<div class="yr-noimg">🎵</div>'}<div class="yr-t"><b>${esc(r.title)}</b><span>${esc(r.channel)}</span></div><button class="yr-save" data-act="yt-save" data-id="${r.id}" data-title="${esc(r.title)}" aria-label="Guardar en favoritos">★</button></div>`).join('')
+      : (S.ytQuery ? '<div class="empty">Sin resultados</div>' : '<div class="empty">Buscá una canción, un artista, una lista…</div>');
+    search = `<form class="add" data-form="yt-search"><input name="t" value="${esc(S.ytQuery || '')}" placeholder="Buscar en YouTube…" autocomplete="off"><button class="btn" type="submit">Buscar</button></form><div class="yres-list">${res}</div>`;
+  }
   const tiles = sts.length ? sts.map((s) => `<button class="mstation${s.id === S.music.station ? ' on' : ''}" data-act="music-play" data-id="${s.id}">
       <span class="me">${esc(s.emoji || '🎵')}</span><span class="mn">${esc(s.name)}</span>
       ${S.musicEdit ? `<span class="mx" data-act="music-del" data-id="${s.id}" aria-label="Borrar">✕</span>` : ''}
-    </button>`).join('') : '<div class="empty">Todavía no hay estaciones.<br>Pegá un link de YouTube abajo y guardalo.</div>';
+    </button>`).join('') : '<div class="empty" style="grid-column:1/-1">Guardá tus radios o canciones con la ★</div>';
   return `<div class="musica">
     <section class="card mplayer">
       <div class="card-h"><h2>Música</h2>${live ? `<span class="muted" style="font-weight:800">${esc(S.music.title || '')}</span>` : '<span>YouTube en la tablet</span>'}</div>
-      <div id="music-stage" class="mstage">${live ? '' : '<div class="mstage-empty"><span class="big">🎵</span><span>Elegí una estación o pegá un link de YouTube</span></div>'}</div>
+      <div id="music-stage" class="mstage">${live ? '' : '<div class="mstage-empty"><span class="big">🎵</span><span>Buscá algo en YouTube o elegí un favorito</span></div>'}</div>
       <div class="mctrl">
         <button class="btn ${live ? '' : 'ghost'}" ${live ? '' : 'disabled'} data-act="music-toggle">⏯ Pausa / seguir</button>
         <button class="btn ghost" ${live ? '' : 'disabled'} data-act="music-stop">■ Parar</button>
         <div class="mvol"><span>🔉</span><input type="range" min="0" max="100" value="${vol}" data-vol aria-label="Volumen"><span>🔊</span></div>
       </div>
     </section>
-    <section class="card mstations">
-      <div class="card-h"><h2>Estaciones</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="music-edit">${S.musicEdit ? 'Listo' : 'Editar'}</button></div>
-      <div class="mgrid2">${tiles}</div>
-      <form class="add" data-form="music-add"><input name="t" placeholder="Pegá un link de YouTube (video o lista)…" autocomplete="off"><button class="btn" type="submit">Reproducir</button></form>
-      ${S.music.lastRef && !cur ? '<button class="btn ghost" data-act="music-save">★ Guardar lo que suena como estación</button>' : ''}
-    </section>
+    <div class="stack mcol">
+      <section class="card ytcard"><div class="card-h"><h2>Buscar</h2>${hasKey ? '<button class="small" style="font-weight:800;color:var(--muted)" data-act="yt-key-edit">Cambiar clave</button>' : ''}</div>${search}</section>
+      <section class="card mstations"><div class="card-h"><h2>Favoritos</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="music-edit">${S.musicEdit ? 'Listo' : 'Editar'}</button></div>
+        <div class="mgrid2">${tiles}</div>
+        ${S.music.lastRef && !cur ? '<button class="btn ghost sm" data-act="music-save">★ Guardar lo que suena</button>' : ''}
+      </section>
+    </div>
   </div>`;
 }
 function musicModal(m) {
@@ -1778,6 +1848,89 @@ function musicModal(m) {
   return `<h2>Guardar estación</h2>
     <div class="row2"><label class="field" style="flex:0 0 90px">Ícono<input data-mf="emoji" value="${esc(f.emoji)}" style="font-size:24px;text-align:center"></label><label class="field">Nombre<input data-mf="name" value="${esc(f.name)}" placeholder="Ej: Cumbia, Rock nacional, Para los chicos"></label></div>
     <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="ms-ok">Guardar</button></div>`;
+}
+
+/* ================================================================ tablero de mensajes */
+const BOARD_KEY = 'centro_familiar_board';
+const NOTE_COLORS = [
+  ['amarillo', '#FFD86B', '#4A3600'],
+  ['rosa', '#FF9FC2', '#5A0E2C'],
+  ['celeste', '#8CC8FF', '#0A2E52'],
+  ['verde', '#9BE8B0', '#07301A'],
+  ['naranja', '#FFB37A', '#4A2300'],
+  ['violeta', '#C7B3FF', '#241048'],
+];
+const boardColor = (id) => NOTE_COLORS.find((c) => c[0] === id) || NOTE_COLORS[0];
+async function loadBoard() { try { S.board = (await ha.getUserData(BOARD_KEY)) || []; } catch { S.board = []; } }
+let boardBusy = Promise.resolve();
+function boardMutate(fn) {
+  boardBusy = boardBusy.then(async () => {
+    try { const fresh = await ha.getUserData(BOARD_KEY); if (Array.isArray(fresh)) S.board = fresh; } catch {}
+    fn(S.board); render();
+    try { await ha.setUserData(BOARD_KEY, S.board); } catch (e) { toast('No se pudo guardar', true); }
+  });
+  return boardBusy;
+}
+setInterval(async () => {
+  if (!ha.connected || S.view !== 'main' || (S.tab !== 'mensajes' && !S.saver) || S.modal) return;
+  try { const fresh = await ha.getUserData(BOARD_KEY); if (Array.isArray(fresh) && JSON.stringify(fresh) !== JSON.stringify(S.board)) { S.board = fresh; render(); } } catch {}
+}, 60000);
+function boardAuthors() { const a = ['Mamá', 'Papá']; ((S.t && S.t.kids) || []).forEach((k) => a.push(k.name)); return a; }
+function noteWhen(at) {
+  const d = new Date(at), n = new Date();
+  if (d.toDateString() === n.toDateString()) return 'Hoy ' + hhmm(d);
+  if (startOfDay(n) - startOfDay(d) === 86400000) return 'Ayer ' + hhmm(d);
+  return cap(d.toLocaleDateString('es-AR', { weekday: 'short', day: 'numeric', month: 'short' }));
+}
+function viewMensajes() {
+  const notes = (S.board || []).slice().sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.at - a.at);
+  const tiles = notes.length ? notes.map((m) => {
+    const c = boardColor(m.color);
+    return `<div class="note${m.pinned ? ' pinned' : ''}" style="--nb:${c[1]};--nf:${c[2]}">
+      <div class="note-top"><button class="note-pin${m.pinned ? ' on' : ''}" data-act="note-pin" data-id="${m.id}" aria-label="Fijar en el protector">${m.pinned ? '📌' : '📍'}</button><span class="grow"></span><button class="note-x" data-act="note-del" data-id="${m.id}" aria-label="Borrar">✕</button></div>
+      <button class="note-txt" data-act="note-edit" data-id="${m.id}">${esc(m.text)}</button>
+      <div class="note-ft">${m.author ? `<b>${esc(m.author)}</b>` : '<span></span>'}<span>${esc(noteWhen(m.at))}</span></div>
+    </div>`;
+  }).join('') : '<div class="empty">No hay mensajes.<br>Tocá "+ Nota" para dejar uno en la heladera.</div>';
+  return `<section class="card scroll" style="height:100%">
+    <div class="card-h"><h2>Mensajes</h2><button class="btn sm" data-act="note-new">+ Nota</button></div>
+    <div class="board">${tiles}</div>
+  </section>`;
+}
+function noteModal(m) {
+  const f = m.f;
+  return `<h2>${m.isNew ? 'Nueva nota' : 'Editar nota'}</h2>
+    <label class="field">Mensaje<textarea data-mf="text" rows="3" placeholder="Ej: Compré pan. Mica, llevás la mochila azul.">${esc(f.text)}</textarea></label>
+    <div class="field">De parte de<div class="pills">${['', ...boardAuthors()].map((a) => `<button class="${f.author === a ? 'on' : ''}" data-act="note-who" data-a="${esc(a)}">${a ? esc(a) : 'Nadie'}</button>`).join('')}</div></div>
+    <div class="field">Color<div class="swatches big">${NOTE_COLORS.map((c) => `<button class="${f.color === c[0] ? 'on' : ''}" style="background:${c[1]}" data-act="note-color" data-c="${c[0]}" aria-label="${c[0]}"></button>`).join('')}</div></div>
+    <label class="checks"><label><input type="checkbox" data-mfc="pinned" ${f.pinned ? 'checked' : ''}>Mostrar en el protector de pantalla</label></label>
+    <div class="row2">${m.isNew ? '' : `<button class="btn bad" data-act="note-del-modal" data-id="${m.id}">Borrar</button>`}<button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="note-ok">Guardar</button></div>`;
+}
+
+/* ================================================================ fotos del protector */
+const PHOTO_EXT = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
+async function loadPhotos() {
+  if (!S.cfg || !S.cfg.photos) { S.photos = []; return; }
+  try {
+    const root = S.cfg.photoFolder || 'media-source://media_source/local/.';
+    const ids = [];
+    async function walk(id, depth) {
+      if (depth > 3 || ids.length > 300) return;
+      let r; try { r = await ha.send({ type: 'media_source/browse_media', media_content_id: id }); } catch { return; }
+      for (const ch of (r.children || [])) {
+        const isImg = ch.media_class === 'image' || PHOTO_EXT.test(ch.title || '') || PHOTO_EXT.test(ch.media_content_id || '');
+        if (isImg) ids.push(ch.media_content_id);
+        else if ((ch.can_expand || ch.media_class === 'directory') && ch.media_content_id !== id) await walk(ch.media_content_id, depth + 1);
+      }
+    }
+    await walk(root, 0);
+    for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    const urls = [];
+    for (const id of ids.slice(0, 80)) {
+      try { const rr = await ha.send({ type: 'media_source/resolve_media', media_content_id: id }); if (rr && rr.url) urls.push(/^https?:/.test(rr.url) ? rr.url : location.origin + rr.url); } catch {}
+    }
+    S.photos = urls; S.photosAt = Date.now(); S.photoIdx = 0;
+  } catch (e) { console.warn('fotos', e); S.photos = []; }
 }
 
 /* ================================================================ eventos */
@@ -1789,6 +1942,10 @@ document.addEventListener('click', (e) => {
   if (fn) { e.preventDefault(); fn(el.dataset, el, e); }
 });
 document.addEventListener('submit', async (e) => {
+  const kf = e.target.closest('form[data-form="yt-key"]');
+  if (kf) { e.preventDefault(); const el = document.getElementById('ytkeyin'); const k = (el && el.value || '').trim(); if (!k) { toast('Pegá la clave', true); return; } S.cfg.ytKey = k; saveCfg(false); toast('Clave guardada'); render(); return; }
+  const sf = e.target.closest('form[data-form="yt-search"]');
+  if (sf) { e.preventDefault(); const q = sf.querySelector('input').value.trim(); if (q) { sf.querySelector('input').blur(); ytSearch(q); } return; }
   const mf = e.target.closest('form[data-form="music-add"]');
   if (mf) {
     e.preventDefault();
@@ -1828,6 +1985,8 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   if (e.target.dataset.vol !== undefined) saveCfg(false);
+  if (S.modal && S.modal.f && e.target.dataset.mfc !== undefined) S.modal.f[e.target.dataset.mfc] = e.target.checked;
+  if (S.form && e.target.dataset.fb !== undefined) S.form[e.target.dataset.fb] = e.target.checked;
   if (S.tf && e.target.dataset.tkc !== undefined) { S.tf.kids[+e.target.dataset.tkc][e.target.dataset.k] = e.target.checked; }
   if (S.tf && e.target.dataset.tfc !== undefined) { S.tf[e.target.dataset.tfc] = e.target.checked; }
   const el = e.target;

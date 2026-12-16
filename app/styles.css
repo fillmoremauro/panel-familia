@@ -514,3 +514,12 @@ textarea{width:100%;min-width:0;border-radius:14px;border:1px solid var(--line-2
 .schip{gap:6px;background:var(--amber-soft);color:var(--amber);border-color:rgba(255,181,71,.35);font-weight:800;font-size:14px}
 .bdg.soft{background:var(--primary);color:#0B0D12}
 .shopbanner{display:block;width:100%;text-align:left;background:var(--amber-soft);color:#FFD38A;border:1px solid rgba(255,181,71,.35);border-radius:14px;padding:10px 14px;font-weight:800;font-size:14px;margin-bottom:4px}
+/* Teles dentro de Casa */
+.tvlist{display:flex;flex-direction:column;gap:12px}
+.tvitem{display:flex;flex-direction:column;gap:8px}
+.tvrow{display:flex;align-items:center;gap:10px}
+.tvrow b{display:block;font-size:15px}
+.tvrow .grow{min-width:0}
+.tvrow .btn{flex:none}
+.tvctl2{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.tvctl2 button{min-height:40px;border-radius:12px;background:var(--card-2);border:1px solid var(--line-2);color:var(--ink);font-size:16px;font-weight:700}

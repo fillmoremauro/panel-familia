@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.9.0';
+const VERSION = '0.9.1';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -467,7 +467,7 @@ function header() {
 }
 
 function nav() {
-  const it = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map], ['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['mensajes', 'Mensajes', SVG.note], ['musica', 'Música', SVG.music], ['teles', 'Teles', SVG.tv]];
+  const it = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map], ['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['mensajes', 'Mensajes', SVG.note], ['musica', 'Música', SVG.music]];
   return `<nav class="nav">${it.map(([id, l, ic]) => `<button class="${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${ic}<span>${l}</span>${id === 'tareas' && pendApprovals() ? `<em class="bdg">${pendApprovals()}</em>` : ''}${id === 'mensajes' && notesCount() ? `<em class="bdg soft">${notesCount()}</em>` : ''}${id === 'listas' && shopThreshold() > 0 && shopCount() >= shopThreshold() ? '<em class="bdg">!</em>' : ''}</button>`).join('')}</nav>`;
 }
 
@@ -476,7 +476,6 @@ function viewTab() {
     case 'casa': return viewCasa();
     case 'listas': return viewListas();
     case 'calendario': return viewCalendario();
-    case 'teles': return viewTeles();
     case 'musica': return viewMusica();
     case 'mensajes': return viewMensajes();
     case 'ajustes': return viewAjustes();
@@ -662,6 +661,8 @@ function viewCasa() {
   const nOn = lights.filter((p) => puntoState(p.id) === 'on').length;
   const cams = PLANO_PUNTOS.filter((p) => p.kind === 'camera' && puntoEntity(p.id) && ha.states[puntoEntity(p.id)]);
   const camHtml = cams.length ? `<section class="card"><div class="card-h"><h2>Cámaras</h2></div><div class="cams">${cams.map((p) => { const ent = puntoEntity(p.id); return `<button class="cam" data-act="plano" data-id="${p.id}"><img src="${camUrl(ent)}" alt=""><span>${esc(p.label)}</span></button>`; }).join('')}</div></section>` : '';
+  const tvs = (S.cfg.tvs || []).filter((t) => ha.states[t]);
+  const tvHtml = tvs.length ? `<section class="card"><div class="card-h"><h2>Teles</h2>${tvs.some((id) => !['off', 'unavailable', 'standby'].includes(ha.states[id].state)) ? '<button class="small" style="font-weight:800;color:var(--primary)" data-act="tv-all-off">Apagar todas</button>' : ''}</div><div class="tvlist">${tvs.map((id) => { const st = ha.states[id], a = st.attributes; const on = !['off', 'unavailable', 'standby'].includes(st.state); const what = a.app_name || a.media_title || a.source || ''; return `<div class="tvitem"><div class="tvrow"><div class="grow"><b>${esc(a.friendly_name || id)}</b><span class="small muted" style="font-weight:700">${on ? (what ? esc(what) : 'Prendida') : 'Apagada'}</span></div><button class="btn sm ${on ? 'bad' : 'ok'}" data-act="tv" data-id="${id}" data-cmd="${on ? 'turn_off' : 'turn_on'}">${on ? 'Apagar' : 'Prender'}</button></div>${on ? `<div class="tvctl2"><button data-act="tv" data-id="${id}" data-cmd="volume_down" aria-label="Bajar">−</button><button data-act="tv" data-id="${id}" data-cmd="volume_up" aria-label="Subir">+</button><button data-act="tv" data-id="${id}" data-cmd="volume_mute" aria-label="Silenciar">${a.is_volume_muted ? '🔈' : '🔇'}</button><button data-act="tv" data-id="${id}" data-cmd="media_play_pause" aria-label="Pausa">⏯</button></div>` : ''}</div>`; }).join('')}</div></section>` : '';
   const vac = puntoEntity('martita') && ha.states[puntoEntity('martita')];
   const robot = vac ? `<section class="card"><div class="robot"><div class="grow"><b>Martita</b><span class="small muted" style="font-weight:700">${esc(vacText(vac))}</span></div><button class="btn sm ghost" data-act="vac-open">Opciones</button><button class="btn sm ${vac.state === 'cleaning' ? 'ghost' : 'ok'}" data-act="vac" data-cmd="${vac.state === 'cleaning' ? 'return_to_base' : 'start'}">${vac.state === 'cleaning' ? 'A la base' : 'A limpiar'}</button></div></section>` : '';
   return `<div class="casa">
@@ -677,6 +678,7 @@ function viewCasa() {
       <section class="card"><div class="card-h"><h2>Luces</h2></div><div class="tiles two">${lights.map(tile).join('')}</div></section>
       <section class="card"><div class="card-h"><h2>Pileta y agua</h2><span>con PIN</span></div><div class="tiles two">${pumps.map(tile).join('')}</div></section>
       ${robot}
+      ${tvHtml}
       ${camHtml}
     </div>
   </div>`;

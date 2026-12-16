@@ -1936,7 +1936,12 @@ async function loadPhotos() {
 /* ================================================================ eventos */
 document.addEventListener('pointerdown', () => { S.lastTouch = Date.now(); }, true);
 document.addEventListener('click', (e) => {
-  const el = e.target.closest('[data-act]');
+  const t = e.target;
+  // Dejar que los controles nativos (checkbox, texto, select) y sus labels funcionen solos.
+  if (t.closest('input, textarea, select, option')) return;
+  const lab = t.closest('label');
+  if (lab && lab.querySelector('input, textarea, select')) return;
+  const el = t.closest('[data-act]');
   if (!el) return;
   const fn = A[el.dataset.act];
   if (fn) { e.preventDefault(); fn(el.dataset, el, e); }

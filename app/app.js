@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.13.0';
+const VERSION = '0.13.1';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -490,7 +490,7 @@ function nav() {
   const left = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map]];
   const right = [['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['musica', 'Música', SVG.music]];
   const btn = ([id, l, ic]) => `<button class="${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${ic}<span>${l}</span>${id === 'tareas' && pendApprovals() ? `<em class="bdg">${pendApprovals()}</em>` : ''}${id === 'listas' && shopThreshold() > 0 && shopCount() >= shopThreshold() ? '<em class="bdg">!</em>' : ''}</button>`;
-  const mic = `<button class="navmic${S.voice.open ? ' on' : ''}" data-act="voice-open" aria-label="Asistente de voz">${SVG.mic}<span>Asistente</span></button>`;
+  const mic = `<button class="navmic" data-act="voice-open" aria-label="Asistente de voz">${SVG.mic}<span>Asistente</span></button>`;
   return `<nav class="nav">${left.map(btn).join('')}${mic}${right.map(btn).join('')}</nav>`;
 }
 

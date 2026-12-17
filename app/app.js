@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.12.0';
+const VERSION = '0.13.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -93,7 +93,7 @@ const S = {
   music: { station: null, title: '', playing: false, lastRef: null }, musicEdit: false,
   board: [], photos: [], photosAt: 0, photoIdx: 0, photoAt: 0,
   ytResults: [], ytQuery: '', ytLoading: false, ytError: '',
-  voice: { open: false, listening: false, busy: false, heard: '', answer: '', error: '' },
+  voice: { open: false, listening: false, busy: false, heard: '', answer: '', error: '', history: [], convId: null },
   calc: { expr: '', res: '' },
   pend: {},
 };
@@ -958,6 +958,7 @@ function renderLayer() {
     sc2.scrollLeft = cx * sc2.scrollWidth - sc2.clientWidth / 2;
     sc2.scrollTop = cy * sc2.scrollHeight - sc2.clientHeight / 2;
   }
+  const vt = $layer.querySelector('#vthread'); if (vt) vt.scrollTop = vt.scrollHeight;
   placeMusic();
 }
 function planoZoomHtml(m) {
@@ -1075,11 +1076,12 @@ const A = {
   async 'vac-btn'(ds) { try { await ha.callService('button', 'press', {}, { entity_id: ds.id }); toast('Listo'); } catch (e) { S.vacErr = e.message; toast('Martita: ' + e.message, true); renderLayer(); } },
   overlay(ds, el, e) { if (e.target === el && S.modal && !(S.modal.type === 'newpin' && S.modal.kidIdx === undefined && !S.modal.change)) A.close(); },
   wake() { S.saver = false; renderLayer(); },
-  'voice-open'() { S.voice = { open: true, listening: false, busy: false, heard: '', answer: '', error: '' }; renderLayer(); voiceStart(); },
+  'voice-open'() { S.voice = { open: true, listening: false, busy: false, heard: '', answer: '', error: '', history: [], convId: null }; renderLayer(); },
   'voice-close'() { voiceStop(); try { speechSynthesis.cancel(); } catch {} S.voice.open = false; S.voice.listening = false; renderLayer(); },
-  'voice-again'() { try { speechSynthesis.cancel(); } catch {} S.voice.heard = ''; S.voice.answer = ''; S.voice.error = ''; renderLayer(); voiceStart(); },
+  'voice-again'() { try { speechSynthesis.cancel(); } catch {} S.voice.heard = ''; S.voice.error = ''; renderLayer(); voiceStart(); },
   'voice-stop'() { voiceStop(); },
   'voice-send'() { const el = document.getElementById('vaskin'); const q = (el && el.value || '').trim(); if (!q) { if (el) el.focus(); return; } el.value = ''; el.blur(); voiceStop(); voiceAsk(q); },
+  'voice-chip'(ds) { voiceStop(); voiceAsk(ds.q); },
   'voice-bg'(ds, el, e) { if (e.target === el) A['voice-close'](); },
   'calc-open'() { S.calc = { expr: '', res: '' }; S.modal = { type: 'calc', back: S.modal }; renderLayer(); },
   'calc-key'(ds) { const k = ds.k; const c = S.calc; if (c.res && /[0-9.]/.test(k)) { c.expr = ''; c.res = ''; } else if (c.res) { c.expr = c.res; c.res = ''; } if (/[+\-*/]/.test(k) && /[+\-*/]$/.test(c.expr)) c.expr = c.expr.slice(0, -1); c.expr += k; renderLayer(); },
@@ -1747,34 +1749,23 @@ Object.assign(A, {
 /* ================================================================ asistente de voz */
 let voiceRec = null;
 function voiceSupported() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
+const VOICE_CHIPS = ['Agregá leche a la lista', 'Prendé la luz del quincho', '¿Qué temperatura hay afuera?', 'Poné un temporizador de 10 minutos', '¿Qué puedo cocinar con pollo y papas?'];
 function voiceOverlay() {
   const v = S.voice;
-  let center;
-  if (v.error) {
-    center = `<div class="vorb err">${SVG.mic}</div><div class="vstate">${esc(v.error)}</div>`;
-  } else if (v.busy) {
-    center = `<div class="vorb think"><span class="vspin"></span></div><div class="vstate">Pensando…</div>`;
-  } else if (v.listening) {
-    center = `<div class="vorb live">${SVG.mic}<i></i><i></i><i></i></div><div class="vstate">Te escucho… hablá</div>`;
-  } else if (v.answer) {
-    center = `<div class="vorb done">${SVG.mic}</div>`;
-  } else {
-    center = `<div class="vorb">${SVG.mic}</div><div class="vstate">Tocá el micrófono para hablar</div>`;
-  }
-  const heard = v.heard ? `<div class="vheard">${esc(v.heard)}</div>` : '';
-  const ans = v.answer ? `<div class="vans">${esc(v.answer)}</div>` : '';
-  const canTalk = voiceSupported();
-  const actions = v.listening
-    ? `<button class="btn ghost" data-act="voice-stop">Listo</button>`
-    : `<button class="btn" data-act="voice-again">${SVG.mic}<span>${v.answer || v.error ? 'Otra vez' : 'Hablar'}</span></button>`;
-  return `<div class="voiceov" data-act="voice-bg"><div class="vmodal">
-    <button class="vclose" data-act="voice-close" aria-label="Cerrar">✕</button>
-    <div class="vhead">Asistente de la casa</div>
-    ${center}
-    ${heard}${ans}
-    <div class="vrow">${canTalk ? actions : '<span class="small muted" style="font-weight:700">Este navegador no tiene micrófono web. Escribí abajo.</span>'}</div>
-    <div class="vask"><input id="vaskin" placeholder="…o escribí acá (ej: agregá leche a la lista)" autocomplete="off"><button class="btn" data-act="voice-send">Enviar</button></div>
-    <div class="vhints">Probá: "prendé la luz del quincho" · "agregá pan a las compras" · "¿qué temperatura hay afuera?"</div>
+  const orbCls = v.listening ? 'live' : v.busy ? 'think' : '';
+  const orbInner = v.busy ? '<span class="vspin"></span>' : `${SVG.mic}${v.listening ? '<i></i><i></i>' : ''}`;
+  const orbAct = v.listening ? 'voice-stop' : 'voice-again';
+  const orb = `<button class="vorb2 ${orbCls}" data-act="${orbAct}" aria-label="Hablar">${orbInner}</button>`;
+  const thread = v.history.map((h) => `<div class="vmsg ${h.role === 'user' ? 'me' : 'bot'}">${esc(h.text)}</div>`).join('')
+    + (v.busy ? '<div class="vmsg bot typing"><span></span><span></span><span></span></div>' : '')
+    + (v.error ? `<div class="vmsg bot err">${esc(v.error)}</div>` : '');
+  const empty = `<div class="vempty">Tocá el micrófono y hablá, o escribí abajo. Puedo prender luces, sumar a las listas, agendar y responder preguntas.</div>`;
+  const chips = `<div class="vchips">${VOICE_CHIPS.map((c) => `<button data-act="voice-chip" data-q="${esc(c)}">${esc(c)}</button>`).join('')}</div>`;
+  return `<div class="voiceov" data-act="voice-bg"><div class="vmodal2">
+    <div class="vhead2">${orb}<b>Asistente de la casa</b><button class="vclose" data-act="voice-close" aria-label="Cerrar">✕</button></div>
+    <div class="vthread" id="vthread">${v.history.length || v.busy || v.error ? thread : empty}</div>
+    ${v.listening ? `<div class="vlisten">🎙️ Te escucho… ${esc(v.heard || '')}</div>` : (v.history.length ? '' : chips)}
+    <div class="vbar"><input id="vaskin" placeholder="Escribí o tocá el micrófono…" autocomplete="off"><button class="btn" data-act="voice-send">Enviar</button></div>
   </div></div>`;
 }
 function voiceStart() {
@@ -1851,20 +1842,24 @@ function calcModal() {
 }
 async function voiceAsk(text) {
   if (!text) return;
-  S.voice.open = true; S.voice.listening = false; S.voice.heard = text; S.voice.busy = true; S.voice.answer = ''; S.voice.error = ''; renderLayer();
+  const v = S.voice;
+  v.open = true; v.listening = false; v.heard = ''; v.busy = true; v.error = '';
+  v.history.push({ role: 'user', text });
+  renderLayer();
   try {
     const msg = { type: 'conversation/process', text, language: 'es' };
     const ag = voiceAgentId(); if (ag) msg.agent_id = ag;
+    if (v.convId) msg.conversation_id = v.convId;
     const r = await ha.send(msg);
+    if (r && r.conversation_id) v.convId = r.conversation_id;
     const sp = r && r.response && r.response.speech && r.response.speech.plain;
-    const ans = (sp && sp.speech) || '';
-    S.voice.answer = ans || 'Listo.';
-    S.voice.busy = false; renderLayer();
-    speak(S.voice.answer);
+    const ans = (sp && sp.speech) || 'Listo.';
+    v.busy = false; v.history.push({ role: 'bot', text: ans }); renderLayer();
+    speak(ans);
     refreshAll();
   } catch (e) {
-    S.voice.busy = false;
-    S.voice.error = (e && e.message) || 'No pude procesar eso.';
+    v.busy = false;
+    v.error = (e && e.message) || 'No pude procesar eso.';
     renderLayer();
   }
 }

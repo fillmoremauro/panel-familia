@@ -617,3 +617,6 @@ textarea{width:100%;min-width:0;border-radius:14px;border:1px solid var(--line-2
 .vbar{display:flex;gap:8px}
 .vbar input{flex:1;background:var(--card);border:1px solid var(--line-2);border-radius:14px;padding:13px 15px;color:var(--ink);font-size:16px;font-weight:600}
 .vbar .btn{width:auto;min-height:0;padding:0 20px}
+
+/* ===== estrellas de pendientes (claim pendiente de aprobación) ===== */
+.pchip.claim{background:var(--amber-soft);border-color:rgba(255,181,71,.4);color:var(--amber)}

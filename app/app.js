@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.13.1';
+const VERSION = '0.14.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -615,13 +615,26 @@ function vacText(v) {
 }
 
 /* ---------------- listas */
+function pendClaim(uid) { return (S.t && S.t.done || []).find((d) => d.pendUid === uid && d.st !== 'no') || null; }
+function offeredPendsFor(kidId) {
+  return (S.lists.pendientes || []).filter((it) => {
+    if (it.status !== 'needs_action') return false;
+    const m = pendMeta(it.uid); if (!(m.stars > 0)) return false;
+    const offered = !(m.kids && m.kids.length) || m.kids.includes(kidId);
+    return offered && !pendClaim(it.uid);
+  });
+}
 function pendChips(uid) {
   const m = pendMeta(uid); const out = [];
   const who = PEND_WHO.find((w) => w[0] === m.who);
   if (who) out.push(`<span class="pchip who" style="--pc:${who[2]}">${esc(who[1])}</span>`);
   const tag = PEND_TAGS.find((t) => t[0] === m.tag);
   if (tag) out.push(`<span class="pchip t-${tag[2]}">${esc(tag[1])}</span>`);
-  if (m.stars > 0) out.push(`<span class="pchip star">★ ${m.stars}</span>`);
+  if (m.stars > 0) {
+    const c = pendClaim(uid); const k = c && kidById(c.kid);
+    if (c && k) out.push(`<span class="pchip ${c.st === 'ok' ? 'star' : 'claim'}">${c.st === 'ok' ? '✓' : '✋'} ${esc(k.name)} ★${m.stars}</span>`);
+    else out.push(`<span class="pchip star">★ ${m.stars}</span>`);
+  }
   return out.length ? `<span class="pchips">${out.join('')}</span>` : '';
 }
 function listItems(key, limit) {
@@ -1092,7 +1105,16 @@ const A = {
   'pend-who'(ds) { S.modal.f.who = S.modal.f.who === ds.w ? '' : ds.w; renderLayer(); },
   'pend-tag'(ds) { S.modal.f.tag = S.modal.f.tag === ds.t ? '' : ds.t; renderLayer(); },
   'pend-stars'(ds) { S.modal.f.stars = +ds.n; renderLayer(); },
-  'pend-save'() { const m = S.modal; const f = m.f; const clean = {}; if (f.who) clean.who = f.who; if (f.tag) clean.tag = f.tag; if (+f.stars > 0) clean.stars = +f.stars; if ((f.note || '').trim()) clean.note = f.note.trim(); S.modal = m.back || null; pendMutate((p) => { if (Object.keys(clean).length) p[m.uid] = clean; else delete p[m.uid]; }); },
+  'pend-kid'(ds) { const f = S.modal.f; let ks = (f.kids && f.kids.length) ? f.kids.slice() : (S.t ? S.t.kids.map((k) => k.id) : []); ks = ks.includes(ds.id) ? ks.filter((x) => x !== ds.id) : ks.concat(ds.id); f.kids = ks; renderLayer(); },
+  'pend-save'() { const m = S.modal; const f = m.f; const clean = {}; if (f.who) clean.who = f.who; if (f.tag) clean.tag = f.tag; if (+f.stars > 0) { clean.stars = +f.stars; const total = S.t ? S.t.kids.length : 0; if (f.kids && f.kids.length && f.kids.length < total) clean.kids = f.kids; } if ((f.note || '').trim()) clean.note = f.note.trim(); S.modal = m.back || null; pendMutate((p) => { if (Object.keys(clean).length) p[m.uid] = clean; else delete p[m.uid]; }); },
+  'pend-claim'(ds) {
+    const k = kidById(S.kid); if (!k) return;
+    const it = (S.lists.pendientes || []).find((x) => x.uid === ds.uid); const m = pendMeta(ds.uid);
+    if (!it || !(m.stars > 0) || pendClaim(ds.uid)) { toast('Esa changa ya no está disponible'); return; }
+    const auto = !!S.t.autoApprove;
+    tMutate((T) => { T.done.push({ id: uid(), task: 'pend', pendUid: ds.uid, kid: k.id, day: todayKey(), st: auto ? 'ok' : 'pend', pts: +m.stars, title: '🏠 ' + it.summary, at: Date.now() }); });
+    chime(); toast(auto ? `¡Ganaste ${m.stars} ★!` : '¡Listo! Falta que papá o mamá lo apruebe');
+  },
   'alarm-off'() { S.alarm = false; if (!S.alarmMsg || S.alarmMsg.timer) S.timer = null; S.alarmMsg = null; clearInterval(alarmInt); render(); },
   'al-edit'(ds) {
     const a = ds.id ? (S.cfg.alarms || []).find((x) => x.id === ds.id) : null;
@@ -1549,8 +1571,18 @@ function viewKid(k) {
       ${ob.length ? `<div class="tks${big ? ' big' : ''}">${ob.map(obTile).join('')}</div>` : '<div class="empty">No hay obligatorias en este momento del día</div>'}
       <h3 class="ksec">${big ? '🌟 Para ganar más estrellas' : 'Extras para ganar estrellas'}</h3>
       ${ex.length ? (big ? `<div class="tks big">${ex.map(exTile).join('')}</div>` : `<div class="xrows">${ex.map(exTile).join('')}</div>`) : '<div class="empty">No hay extras para este momento</div>'}
+      ${changasHtml(k, big)}
     </main>
   </div>`;
+}
+function changasHtml(k, big) {
+  const changas = offeredPendsFor(k.id);
+  const mine = (S.lists.pendientes || []).filter((it) => { const c = pendClaim(it.uid); return c && c.kid === k.id && c.st === 'pend'; });
+  if (!changas.length && !mine.length) return '';
+  const row = (it, claimed) => { const m = pendMeta(it.uid); return claimed
+    ? `<div class="xrow pend"><span class="ic">⏳</span><span class="grow">${esc(it.summary)}<small>esperando aprobación</small></span><b>+${m.stars}</b></div>`
+    : `<button class="xrow" data-act="pend-claim" data-uid="${esc(it.uid)}"><span class="ic">🏠</span><span class="grow">${esc(it.summary)}${m.note ? `<small>${esc(m.note)}</small>` : ''}</span><b>+${m.stars}</b></button>`; };
+  return `<h3 class="ksec">🏠 Changas de la casa</h3><div class="xrows">${changas.map((it) => row(it, false)).join('')}${mine.map((it) => row(it, true)).join('')}</div>`;
 }
 
 /* ---------------- tarjeta de chicos en Inicio */
@@ -1817,10 +1849,13 @@ function pendModal(m) {
   const whoBtns = PEND_WHO.map(([id, l, c]) => `<button class="${f.who === id ? 'on' : ''}" data-act="pend-who" data-w="${id}" style="${f.who === id ? `background:${c}22;border-color:${c};color:${c}` : ''}">${esc(l)}</button>`).join('');
   const tagBtns = PEND_TAGS.map(([id, l]) => `<button class="${f.tag === id ? 'on' : ''}" data-act="pend-tag" data-t="${id}">${esc(l)}</button>`).join('');
   const starBtns = [0, 10, 20, 30, 40].map((n) => `<button class="${(+f.stars || 0) === n ? 'on' : ''}" data-act="pend-stars" data-n="${n}">${n === 0 ? 'No' : '★ ' + n}</button>`).join('');
+  const kidsSel = (f.kids && f.kids.length) ? f.kids : (S.t ? S.t.kids.map((k) => k.id) : []);
+  const kidBtns = (S.t ? S.t.kids : []).map((k) => `<button class="${kidsSel.includes(k.id) ? 'on' : ''}" style="--kc:${k.color}" data-act="pend-kid" data-id="${k.id}">${esc(k.name)}</button>`).join('');
   return `<h2>${esc(m.summary || 'Pendiente')}</h2>
     <div class="field">¿Quién lo hace?<div class="pills">${whoBtns}</div></div>
     <div class="field">Etiqueta<div class="pills">${tagBtns}</div></div>
     <div class="field">Ofrecer a los chicos por estrellas<div class="pills">${starBtns}</div></div>
+    ${+f.stars > 0 ? `<div class="field">¿A qué chico se lo ofrecés?<div class="pills">${kidBtns}</div></div>` : ''}
     <label class="field">Nota (opcional)<input data-mf="note" value="${esc(f.note || '')}" placeholder="Ej: conseguir escalera"></label>
     <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="pend-save">Guardar</button></div>`;
 }

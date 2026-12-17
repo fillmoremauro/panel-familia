@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.9.1';
+const VERSION = '0.10.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -45,6 +45,7 @@ const SVG = {
   cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   tv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></svg>',
   music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/></svg>',
   note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12l-5 5H4z"/><path d="M14 21v-5h5"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
@@ -90,6 +91,7 @@ const S = {
   music: { station: null, title: '', playing: false, lastRef: null }, musicEdit: false,
   board: [], photos: [], photosAt: 0, photoIdx: 0, photoAt: 0,
   ytResults: [], ytQuery: '', ytLoading: false, ytError: '',
+  voice: { open: false, listening: false, busy: false, heard: '', answer: '', error: '' },
 };
 
 /* ================================================================ arranque */
@@ -426,7 +428,7 @@ function render() {
   let h = '';
   if (S.view === 'loading') h = `<div class="setup"><h1>Conectando con la casa…</h1><p class="muted">Un momento.</p></div>`;
   else if (S.view === 'setup') h = viewSetup();
-  else h = header() + `<main class="view">${viewTab()}</main>` + nav();
+  else h = header() + `<main class="view">${viewTab()}</main>` + nav() + voiceFab();
   $app.innerHTML = h;
   renderLayer();
   tickClock();
@@ -890,6 +892,7 @@ function renderLayer() {
     h += m.type === 'plano' ? planoZoomHtml(m) : `<div class="overlay" data-act="overlay"><div class="modal">${body}</div></div>`;
   }
   if (S.confirm) h += `<div class="overlay confirm"><div class="modal cf"><h2>${esc(S.confirm.title)}</h2>${S.confirm.text ? `<p class="muted" style="margin:0;font-weight:700">${esc(S.confirm.text)}</p>` : ''}<div class="row2"><button class="btn ghost" data-act="cf-no">No</button><button class="btn ${S.confirm.danger ? 'bad' : ''}" data-act="cf-yes">${esc(S.confirm.yes || 'Sí')}</button></div></div></div>`;
+  if (S.voice.open) h += voiceOverlay();
   if (S.saver) {
     const n = new Date();
     const w = S.cfg && S.cfg.weather && ha.states[S.cfg.weather];
@@ -1034,6 +1037,12 @@ const A = {
   async 'vac-btn'(ds) { try { await ha.callService('button', 'press', {}, { entity_id: ds.id }); toast('Listo'); } catch (e) { S.vacErr = e.message; toast('Martita: ' + e.message, true); renderLayer(); } },
   overlay(ds, el, e) { if (e.target === el && S.modal && !(S.modal.type === 'newpin' && S.modal.kidIdx === undefined && !S.modal.change)) A.close(); },
   wake() { S.saver = false; renderLayer(); },
+  'voice-open'() { S.voice = { open: true, listening: false, busy: false, heard: '', answer: '', error: '' }; renderLayer(); voiceStart(); },
+  'voice-close'() { voiceStop(); try { speechSynthesis.cancel(); } catch {} S.voice.open = false; S.voice.listening = false; renderLayer(); },
+  'voice-again'() { try { speechSynthesis.cancel(); } catch {} S.voice.heard = ''; S.voice.answer = ''; S.voice.error = ''; renderLayer(); voiceStart(); },
+  'voice-stop'() { voiceStop(); },
+  'voice-send'() { const el = document.getElementById('vaskin'); const q = (el && el.value || '').trim(); if (!q) { if (el) el.focus(); return; } el.value = ''; el.blur(); voiceStop(); voiceAsk(q); },
+  'voice-bg'(ds, el, e) { if (e.target === el) A['voice-close'](); },
   'alarm-off'() { S.alarm = false; if (!S.alarmMsg || S.alarmMsg.timer) S.timer = null; S.alarmMsg = null; clearInterval(alarmInt); render(); },
   'al-edit'(ds) {
     const a = ds.id ? (S.cfg.alarms || []).find((x) => x.id === ds.id) : null;
@@ -1687,6 +1696,86 @@ Object.assign(A, {
   're-del'() { S.tf.rewards = S.tf.rewards.filter((x) => x.id !== S.modal.id); S.modal = null; render(); },
 });
 
+/* ================================================================ asistente de voz */
+let voiceRec = null;
+function voiceSupported() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
+function voiceFab() {
+  return `<button class="voicefab" data-act="voice-open" aria-label="Hablar con la casa">${SVG.mic}</button>`;
+}
+function voiceOverlay() {
+  const v = S.voice;
+  let center;
+  if (v.error) {
+    center = `<div class="vorb err">${SVG.mic}</div><div class="vstate">${esc(v.error)}</div>`;
+  } else if (v.busy) {
+    center = `<div class="vorb think"><span class="vspin"></span></div><div class="vstate">Pensando…</div>`;
+  } else if (v.listening) {
+    center = `<div class="vorb live">${SVG.mic}<i></i><i></i><i></i></div><div class="vstate">Te escucho… hablá</div>`;
+  } else if (v.answer) {
+    center = `<div class="vorb done">${SVG.mic}</div>`;
+  } else {
+    center = `<div class="vorb">${SVG.mic}</div><div class="vstate">Tocá el micrófono para hablar</div>`;
+  }
+  const heard = v.heard ? `<div class="vheard">${esc(v.heard)}</div>` : '';
+  const ans = v.answer ? `<div class="vans">${esc(v.answer)}</div>` : '';
+  const canTalk = voiceSupported();
+  const actions = v.listening
+    ? `<button class="btn ghost" data-act="voice-stop">Listo</button>`
+    : `<button class="btn" data-act="voice-again">${SVG.mic}<span>${v.answer || v.error ? 'Otra vez' : 'Hablar'}</span></button>`;
+  return `<div class="voiceov" data-act="voice-bg"><div class="vmodal">
+    <button class="vclose" data-act="voice-close" aria-label="Cerrar">✕</button>
+    <div class="vhead">Asistente de la casa</div>
+    ${center}
+    ${heard}${ans}
+    <div class="vrow">${canTalk ? actions : '<span class="small muted" style="font-weight:700">Este navegador no tiene micrófono web. Escribí abajo.</span>'}</div>
+    <div class="vask"><input id="vaskin" placeholder="…o escribí acá (ej: agregá leche a la lista)" autocomplete="off"><button class="btn" data-act="voice-send">Enviar</button></div>
+    <div class="vhints">Probá: "prendé la luz del quincho" · "agregá pan a las compras" · "¿qué temperatura hay afuera?"</div>
+  </div></div>`;
+}
+function voiceStart() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { S.voice.listening = false; S.voice.error = ''; renderLayer(); return; }
+  voiceStop();
+  let r;
+  try { r = new SR(); } catch (e) { S.voice.error = 'No pude abrir el micrófono.'; renderLayer(); return; }
+  voiceRec = r;
+  r.lang = 'es-AR'; r.interimResults = true; r.maxAlternatives = 1; r.continuous = false;
+  S.voice.listening = true; S.voice.heard = ''; S.voice.answer = ''; S.voice.error = '';
+  try { speechSynthesis.cancel(); } catch {}
+  let got = false;
+  r.onresult = (e) => { let t = ''; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript; S.voice.heard = t; if (t.trim()) got = true; renderLayer(); };
+  r.onerror = (e) => {
+    S.voice.listening = false;
+    const er = e && e.error;
+    if (er === 'no-speech') S.voice.error = 'No te escuché. Probá de nuevo.';
+    else if (er === 'not-allowed' || er === 'service-not-allowed') S.voice.error = 'Falta permitir el micrófono en este navegador.';
+    else if (er === 'network') S.voice.error = 'Sin internet para reconocer la voz.';
+    else if (er !== 'aborted') S.voice.error = 'No pude escuchar (' + er + ').';
+    voiceRec = null; renderLayer();
+  };
+  r.onend = () => { S.voice.listening = false; voiceRec = null; const q = (S.voice.heard || '').trim(); renderLayer(); if (got && q) voiceAsk(q); };
+  try { r.start(); } catch (e) { S.voice.listening = false; S.voice.error = 'No pude iniciar el micrófono.'; voiceRec = null; }
+  renderLayer();
+}
+function voiceStop() { const r = voiceRec; voiceRec = null; if (r) try { r.onend = null; r.onerror = null; r.stop(); } catch {} }
+async function voiceAsk(text) {
+  if (!text) return;
+  S.voice.open = true; S.voice.listening = false; S.voice.heard = text; S.voice.busy = true; S.voice.answer = ''; S.voice.error = ''; renderLayer();
+  try {
+    const r = await ha.send({ type: 'conversation/process', text, language: 'es' });
+    const sp = r && r.response && r.response.speech && r.response.speech.plain;
+    const ans = (sp && sp.speech) || '';
+    S.voice.answer = ans || 'Listo.';
+    S.voice.busy = false; renderLayer();
+    speak(S.voice.answer);
+    refreshAll();
+  } catch (e) {
+    S.voice.busy = false;
+    S.voice.error = (e && e.message) || 'No pude procesar eso.';
+    renderLayer();
+  }
+}
+
 /* ================================================================ música (YouTube) */
 const MVOL_KEY = 'musicVol';
 function defaultStations() {
@@ -2023,6 +2112,7 @@ document.addEventListener('keydown', (e) => {
     else if (e.key === 'Backspace') A['pin-del']();
   }
   if (e.key === 'Enter' && S.view === 'setup') A['token-save']();
+  if (e.key === 'Enter' && S.voice.open && document.activeElement && document.activeElement.id === 'vaskin') { e.preventDefault(); A['voice-send'](); }
 });
 setInterval(() => { S.camTick = Date.now(); if (S.tab === 'casa' && !S.modal) document.querySelectorAll('.cam img').forEach((img) => { const b = img.closest('[data-id]'); if (b) img.src = camUrl(puntoEntity(b.dataset.id)); }); if (S.modal && S.modal.type === 'camera') { const img = $layer.querySelector('img'); if (img) img.src = camUrl(S.modal.ent); } }, 10000);
 

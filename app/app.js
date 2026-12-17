@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.10.1';
+const VERSION = '0.11.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -46,6 +46,8 @@ const SVG = {
   tv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8"/></svg>',
   music: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>',
   mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5M8.5 21.5h7"/></svg>',
+  pen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  calc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h0M12 10h0M16 10h0M8 14h0M12 14h0M16 14h0M8 18h0M12 18h0M16 18h0"/></svg>',
   note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v12l-5 5H4z"/><path d="M14 21v-5h5"/></svg>',
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
@@ -92,6 +94,7 @@ const S = {
   board: [], photos: [], photosAt: 0, photoIdx: 0, photoAt: 0,
   ytResults: [], ytQuery: '', ytLoading: false, ytError: '',
   voice: { open: false, listening: false, busy: false, heard: '', answer: '', error: '' },
+  calc: { expr: '', res: '' },
 };
 
 /* ================================================================ arranque */
@@ -428,7 +431,7 @@ function render() {
   let h = '';
   if (S.view === 'loading') h = `<div class="setup"><h1>Conectando con la casa…</h1><p class="muted">Un momento.</p></div>`;
   else if (S.view === 'setup') h = viewSetup();
-  else h = header() + `<main class="view">${viewTab()}</main>` + nav() + voiceFab();
+  else h = header() + `<main class="view">${viewTab()}</main>` + nav();
   $app.innerHTML = h;
   renderLayer();
   tickClock();
@@ -460,17 +463,20 @@ function header() {
     <div class="clock" data-clock>${hhmm(n)}</div>
     <div class="date"><b>${esc(cap(n.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' })))}</b><span class="muted small" style="font-weight:700"><i data-conn class="dot${ha.connected ? '' : ' off'}" style="display:inline-block;margin-right:6px"></i>${esc(S.cfg.family)}</span></div>
     <div class="grow"></div>
-    ${notesCount() ? `<button class="chip nchip" data-act="tab" data-tab="mensajes" aria-label="Ver mensajes"><span class="ce">📝</span><b>${notesCount()}</b></button>` : ''}
     ${shopThreshold() > 0 && shopCount() >= shopThreshold() ? `<button class="chip schip" data-act="tab" data-tab="listas"><span class="ce">🛒</span><span>Hora de comprar</span></button>` : ''}
     ${tchip}
+    <button class="iconbtn penbtn" data-act="tab" data-tab="mensajes" aria-label="Mensajes y notas">${SVG.pen}${notesCount() ? `<em class="bdg soft">${notesCount()}</em>` : ''}</button>
     ${wchip}
     <button class="iconbtn" data-act="settings" aria-label="Ajustes">${SVG.gear}</button>
   </header>`;
 }
 
 function nav() {
-  const it = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map], ['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['mensajes', 'Mensajes', SVG.note], ['musica', 'Música', SVG.music]];
-  return `<nav class="nav">${it.map(([id, l, ic]) => `<button class="${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${ic}<span>${l}</span>${id === 'tareas' && pendApprovals() ? `<em class="bdg">${pendApprovals()}</em>` : ''}${id === 'mensajes' && notesCount() ? `<em class="bdg soft">${notesCount()}</em>` : ''}${id === 'listas' && shopThreshold() > 0 && shopCount() >= shopThreshold() ? '<em class="bdg">!</em>' : ''}</button>`).join('')}</nav>`;
+  const left = [['inicio', 'Inicio', SVG.home], ['tareas', 'Chicos', SVG.star], ['casa', 'Casa', SVG.map]];
+  const right = [['listas', 'Listas', SVG.list], ['calendario', 'Calendario', SVG.cal], ['musica', 'Música', SVG.music]];
+  const btn = ([id, l, ic]) => `<button class="${S.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${ic}<span>${l}</span>${id === 'tareas' && pendApprovals() ? `<em class="bdg">${pendApprovals()}</em>` : ''}${id === 'listas' && shopThreshold() > 0 && shopCount() >= shopThreshold() ? '<em class="bdg">!</em>' : ''}</button>`;
+  const mic = `<button class="navmic${S.voice.open ? ' on' : ''}" data-act="voice-open" aria-label="Asistente de voz">${SVG.mic}<span>Asistente</span></button>`;
+  return `<nav class="nav">${left.map(btn).join('')}${mic}${right.map(btn).join('')}</nav>`;
 }
 
 function viewTab() {
@@ -541,7 +547,7 @@ function viewInicio() {
       <div class="items">${evHtml}</div>
       <div class="dinner"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 3v8a3 3 0 0 0 6 0V3M8 3v18M16 21V3c2.5 0 4 2 4 6s-1.5 5-4 5"/></svg><div><small>CENA DE HOY</small><b>${cena ? esc(cena) : '<span class="muted" style="font-weight:700">Sin cargar · Ajustes → Cenas</span>'}</b></div></div>
     </section>
-    <div class="stack">${kidsMini()}${utilCard()}${casaMini()}</div>
+    <div class="stack">${kidsMini()}${utilCard()}</div>
     <div class="stack">
       <section class="card shopcard">
         <div class="card-h"><h2>Compras</h2><button class="small" style="font-weight:800;color:var(--primary)" data-act="tab" data-tab="listas">Ver todo →</button></div>
@@ -584,6 +590,7 @@ function utilCard() {
     ${timer}
     <div class="ahead"><b>⏰ Alarmas</b><button class="small" style="font-weight:800;color:var(--primary)" data-act="al-edit" data-id="">+ Nueva</button></div>
     <div class="alist">${alarms}</div>
+    <div class="urow"><span class="uic">${SVG.calc}</span><button class="btn sm ghost grow" data-act="calc-open" style="justify-content:flex-start">Abrir calculadora</button></div>
   </section>`;
 }
 function vacText(v) {
@@ -887,6 +894,8 @@ function renderLayer() {
         <div class="field">Qué días<div class="pills days">${DOW.map(([d, l]) => `<button class="${f.days.includes(d) ? 'on' : ''}" data-act="mf-day" data-d="${d}">${l}</button>`).join('')}<button class="${!f.days ? 'on' : ''}" style="width:auto;padding:0 16px" data-act="al-once">Una vez</button></div></div>
         <p class="small muted" style="margin:0;font-weight:600">Suena en esta pantalla, así que el panel tiene que estar abierto.</p>
         <div class="row2">${m.isNew ? '' : '<button class="btn bad" data-act="al-del">Borrar</button>'}<button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="al-save">Guardar</button></div>`;
+    } else if (m.type === 'calc') {
+      body = calcModal();
     } else {
       body = tareasModal(m);
     }
@@ -1044,6 +1053,11 @@ const A = {
   'voice-stop'() { voiceStop(); },
   'voice-send'() { const el = document.getElementById('vaskin'); const q = (el && el.value || '').trim(); if (!q) { if (el) el.focus(); return; } el.value = ''; el.blur(); voiceStop(); voiceAsk(q); },
   'voice-bg'(ds, el, e) { if (e.target === el) A['voice-close'](); },
+  'calc-open'() { S.calc = { expr: '', res: '' }; S.modal = { type: 'calc', back: S.modal }; renderLayer(); },
+  'calc-key'(ds) { const k = ds.k; const c = S.calc; if (c.res && /[0-9.]/.test(k)) { c.expr = ''; c.res = ''; } else if (c.res) { c.expr = c.res; c.res = ''; } if (/[+\-*/]/.test(k) && /[+\-*/]$/.test(c.expr)) c.expr = c.expr.slice(0, -1); c.expr += k; renderLayer(); },
+  'calc-clear'() { S.calc = { expr: '', res: '' }; renderLayer(); },
+  'calc-back'() { const c = S.calc; if (c.res) { c.res = ''; } else c.expr = c.expr.slice(0, -1); renderLayer(); },
+  'calc-eq'() { const c = S.calc; c.res = calcEval(c.expr); renderLayer(); },
   'alarm-off'() { S.alarm = false; if (!S.alarmMsg || S.alarmMsg.timer) S.timer = null; S.alarmMsg = null; clearInterval(alarmInt); render(); },
   'al-edit'(ds) {
     const a = ds.id ? (S.cfg.alarms || []).find((x) => x.id === ds.id) : null;
@@ -1700,9 +1714,6 @@ Object.assign(A, {
 /* ================================================================ asistente de voz */
 let voiceRec = null;
 function voiceSupported() { return !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
-function voiceFab() {
-  return `<button class="voicefab" data-act="voice-open" aria-label="Hablar con la casa">${SVG.mic}</button>`;
-}
 function voiceOverlay() {
   const v = S.voice;
   let center;
@@ -1763,6 +1774,35 @@ function voiceAgentId() {
   if (S.cfg && S.cfg.voiceAgent) return S.cfg.voiceAgent;
   const ids = Object.keys(ha.states).filter((id) => id.startsWith('conversation.'));
   return ids.find((id) => /gemini|google|openai|anthropic|claude|_ai_|\bai\b/i.test(id)) || ids.find((id) => id !== 'conversation.home_assistant') || '';
+}
+
+/* ================================================================ calculadora */
+function calcDisp(expr) { return String(expr || '').replace(/\*/g, '×').replace(/\//g, '÷').replace(/-/g, '−'); }
+function calcEval(expr) {
+  if (!expr) return '';
+  const safe = String(expr).replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-');
+  if (!/^[-+*/.()\d\s]+$/.test(safe)) return 'Error';
+  try {
+    const v = Function('"use strict";return (' + safe + ')')();
+    if (typeof v !== 'number' || !isFinite(v)) return 'Error';
+    return String(Math.round(v * 1e10) / 1e10);
+  } catch { return 'Error'; }
+}
+function calcModal() {
+  const c = S.calc;
+  const main = c.res !== '' ? c.res : (calcDisp(c.expr) || '0');
+  const sub = c.res !== '' ? calcDisp(c.expr) : '';
+  const K = (k, label, cls) => `<button class="ck${cls ? ' ' + cls : ''}" data-act="calc-key" data-k="${k}">${label || k}</button>`;
+  return `<h2>Calculadora</h2>
+    <div class="calc-disp"><div class="ce-sub">${esc(sub)}</div><div class="ce-main">${esc(main)}</div></div>
+    <div class="calc-pad">
+      <button class="ck fn" data-act="calc-clear">C</button><button class="ck fn" data-act="calc-back">⌫</button>${K('/', '÷', 'op')}${K('*', '×', 'op')}
+      ${K('7')}${K('8')}${K('9')}${K('-', '−', 'op')}
+      ${K('4')}${K('5')}${K('6')}${K('+', '+', 'op')}
+      ${K('1')}${K('2')}${K('3')}${K('.')}
+      ${K('0', '0', 'zero')}<button class="ck eq" data-act="calc-eq">=</button>
+    </div>
+    <button class="btn ghost" data-act="close">Cerrar</button>`;
 }
 async function voiceAsk(text) {
   if (!text) return;
@@ -2121,6 +2161,14 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Enter' && S.view === 'setup') A['token-save']();
   if (e.key === 'Enter' && S.voice.open && document.activeElement && document.activeElement.id === 'vaskin') { e.preventDefault(); A['voice-send'](); }
+  if (S.modal && S.modal.type === 'calc') {
+    const k = e.key;
+    if (/^[0-9.]$/.test(k) || ['+', '-', '*', '/'].includes(k)) A['calc-key']({ k });
+    else if (k === 'Enter' || k === '=') { e.preventDefault(); A['calc-eq'](); }
+    else if (k === 'Backspace') A['calc-back']();
+    else if (k === 'Escape') A.close();
+    else if (k === 'c' || k === 'C') A['calc-clear']();
+  }
 });
 setInterval(() => { S.camTick = Date.now(); if (S.tab === 'casa' && !S.modal) document.querySelectorAll('.cam img').forEach((img) => { const b = img.closest('[data-id]'); if (b) img.src = camUrl(puntoEntity(b.dataset.id)); }); if (S.modal && S.modal.type === 'camera') { const img = $layer.querySelector('img'); if (img) img.src = camUrl(S.modal.ent); } }, 10000);
 

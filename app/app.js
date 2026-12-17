@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.10.0';
+const VERSION = '0.10.1';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -787,6 +787,7 @@ function viewAjustes() {
       <label class="field">Lista de compras<select data-f="shopping">${opts('todo', f.shopping)}</select></label>
       <label class="field">Pendientes de la casa<select data-f="pendientes">${opts('todo', f.pendientes)}</select></label>
       <label class="field">Clima<select data-f="weather">${opts('weather', f.weather)}</select></label>
+      <label class="field">Asistente de voz — cerebro (dejá "ninguno" para elegir solo)<select data-f="voiceAgent">${opts('conversation', f.voiceAgent)}</select></label>
       <div class="field">Calendarios que se muestran<div class="checks">${ha.entities('calendar').map((e) => `<label><input type="checkbox" data-fl="calendars" value="${e.entity_id}" ${f.calendars.includes(e.entity_id) ? 'checked' : ''}>${esc(e.attributes.friendly_name || e.entity_id)}</label>`).join('') || '<span class="muted">No hay calendarios</span>'}</div></div>
       <div class="field">Teles<div class="checks">${ha.entities('media_player').map((e) => `<label><input type="checkbox" data-fl="tvs" value="${e.entity_id}" ${f.tvs.includes(e.entity_id) ? 'checked' : ''}>${esc(e.attributes.friendly_name || e.entity_id)}</label>`).join('') || '<span class="muted">No hay teles conectadas todavía</span>'}</div></div>
     </section>
@@ -1758,11 +1759,18 @@ function voiceStart() {
   renderLayer();
 }
 function voiceStop() { const r = voiceRec; voiceRec = null; if (r) try { r.onend = null; r.onerror = null; r.stop(); } catch {} }
+function voiceAgentId() {
+  if (S.cfg && S.cfg.voiceAgent) return S.cfg.voiceAgent;
+  const ids = Object.keys(ha.states).filter((id) => id.startsWith('conversation.'));
+  return ids.find((id) => /gemini|google|openai|anthropic|claude|_ai_|\bai\b/i.test(id)) || ids.find((id) => id !== 'conversation.home_assistant') || '';
+}
 async function voiceAsk(text) {
   if (!text) return;
   S.voice.open = true; S.voice.listening = false; S.voice.heard = text; S.voice.busy = true; S.voice.answer = ''; S.voice.error = ''; renderLayer();
   try {
-    const r = await ha.send({ type: 'conversation/process', text, language: 'es' });
+    const msg = { type: 'conversation/process', text, language: 'es' };
+    const ag = voiceAgentId(); if (ag) msg.agent_id = ag;
+    const r = await ha.send(msg);
     const sp = r && r.response && r.response.speech && r.response.speech.plain;
     const ans = (sp && sp.speech) || '';
     S.voice.answer = ans || 'Listo.';

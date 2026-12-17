@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.11.0';
+const VERSION = '0.12.0';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -95,6 +95,7 @@ const S = {
   ytResults: [], ytQuery: '', ytLoading: false, ytError: '',
   voice: { open: false, listening: false, busy: false, heard: '', answer: '', error: '' },
   calc: { expr: '', res: '' },
+  pend: {},
 };
 
 /* ================================================================ arranque */
@@ -112,6 +113,7 @@ async function boot() {
   } catch { S.cfg = null; }
   await tLoad();
   try { S.runs = (await ha.getUserData(RUNS_KEY)) || {}; } catch { S.runs = {}; }
+  try { S.pend = (await ha.getUserData(PEND_KEY)) || {}; } catch { S.pend = {}; }
   if (!S.cfg) {
     S.cfg = autoConfig();
     await saveCfg(false);
@@ -305,6 +307,19 @@ function tapPunto(id) {
 }
 /* ---------------- bombas con temporizador obligatorio */
 const RUNS_KEY = 'centro_familiar_runs';
+const PEND_KEY = 'centro_familiar_pend';
+const PEND_WHO = [['papa', 'Papá', '#7C8CFF'], ['mama', 'Mamá', '#FF9FC2'], ['ambos', 'Los dos', '#34D399']];
+const PEND_TAGS = [['urgente', 'Urgente', 'bad'], ['sinapuro', 'Sin apuro', 'muted'], ['repetitiva', 'Repetitiva', 'cyan']];
+const pendMeta = (uid) => (S.pend && S.pend[uid]) || {};
+let pendBusy = Promise.resolve();
+function pendMutate(fn) {
+  pendBusy = pendBusy.then(async () => {
+    try { const fresh = await ha.getUserData(PEND_KEY); if (fresh && typeof fresh === 'object') S.pend = fresh; } catch {}
+    fn(S.pend); render();
+    try { await ha.setUserData(PEND_KEY, S.pend); } catch (e) { toast('No se pudo guardar', true); }
+  });
+  return pendBusy;
+}
 const pumpPresets = (id) => id === 'filtro' ? [30, 60, 120, 180, 240, 360] : [5, 10, 15, 20, 30, 45, 60];
 const saveRuns = () => ha.setUserData(RUNS_KEY, S.runs).catch(() => {});
 const pumpLabel = (id) => (PLANO_PUNTOS.find((x) => x.id === id) || {}).label || id;
@@ -600,11 +615,22 @@ function vacText(v) {
 }
 
 /* ---------------- listas */
+function pendChips(uid) {
+  const m = pendMeta(uid); const out = [];
+  const who = PEND_WHO.find((w) => w[0] === m.who);
+  if (who) out.push(`<span class="pchip who" style="--pc:${who[2]}">${esc(who[1])}</span>`);
+  const tag = PEND_TAGS.find((t) => t[0] === m.tag);
+  if (tag) out.push(`<span class="pchip t-${tag[2]}">${esc(tag[1])}</span>`);
+  if (m.stars > 0) out.push(`<span class="pchip star">★ ${m.stars}</span>`);
+  return out.length ? `<span class="pchips">${out.join('')}</span>` : '';
+}
 function listItems(key, limit) {
   const items = S.lists[key] || [];
   const open = items.filter((i) => i.status === 'needs_action');
   const done = items.filter((i) => i.status === 'completed').slice(0, 8);
-  const row = (it, isDone) => `<div class="item${isDone ? ' done' : ''}"><button class="chk" data-act="item-toggle" data-list="${key}" data-uid="${esc(it.uid)}" aria-label="Marcar">${isDone ? SVG.check : ''}</button><div class="s">${esc(it.summary)}${it.description ? `<small>${esc(it.description)}</small>` : ''}${it.due ? `<small>${esc(fmtDue(it.due))}</small>` : ''}</div>${isDone ? `<button class="x" data-act="item-del" data-list="${key}" data-uid="${esc(it.uid)}" aria-label="Borrar">×</button>` : ''}</div>`;
+  const pendRow = (it, isDone) => { const m = pendMeta(it.uid); return `<div class="item pitem${isDone ? ' done' : ''}"><button class="chk" data-act="item-toggle" data-list="pendientes" data-uid="${esc(it.uid)}" aria-label="Marcar">${isDone ? SVG.check : ''}</button><button class="s pbody" data-act="pend-open" data-uid="${esc(it.uid)}"><span class="ptitle">${esc(it.summary)}</span>${!isDone ? pendChips(it.uid) : ''}${m.note ? `<small>${esc(m.note)}</small>` : ''}${it.due ? `<small>${esc(fmtDue(it.due))}</small>` : ''}</button>${isDone ? `<button class="x" data-act="item-del" data-list="pendientes" data-uid="${esc(it.uid)}" aria-label="Borrar">×</button>` : ''}</div>`; };
+  const basicRow = (it, isDone) => `<div class="item${isDone ? ' done' : ''}"><button class="chk" data-act="item-toggle" data-list="${key}" data-uid="${esc(it.uid)}" aria-label="Marcar">${isDone ? SVG.check : ''}</button><div class="s">${esc(it.summary)}${it.description ? `<small>${esc(it.description)}</small>` : ''}${it.due ? `<small>${esc(fmtDue(it.due))}</small>` : ''}</div>${isDone ? `<button class="x" data-act="item-del" data-list="${key}" data-uid="${esc(it.uid)}" aria-label="Borrar">×</button>` : ''}</div>`;
+  const row = key === 'pendientes' ? pendRow : basicRow;
   if (!S.listsLoaded) return '<div class="empty">Cargando…</div>';
   const ent = key === 'shopping' ? S.cfg.shopping : S.cfg.pendientes;
   if (!ent || !ha.states[ent]) return `<div class="empty">${key === 'shopping' ? 'Elegí la lista de compras en Ajustes' : 'Creá la lista "Pendientes de la casa" en Home Assistant y elegila en Ajustes'}</div>`;
@@ -896,6 +922,8 @@ function renderLayer() {
         <div class="row2">${m.isNew ? '' : '<button class="btn bad" data-act="al-del">Borrar</button>'}<button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="al-save">Guardar</button></div>`;
     } else if (m.type === 'calc') {
       body = calcModal();
+    } else if (m.type === 'pend-edit') {
+      body = pendModal(m);
     } else {
       body = tareasModal(m);
     }
@@ -1058,6 +1086,11 @@ const A = {
   'calc-clear'() { S.calc = { expr: '', res: '' }; renderLayer(); },
   'calc-back'() { const c = S.calc; if (c.res) { c.res = ''; } else c.expr = c.expr.slice(0, -1); renderLayer(); },
   'calc-eq'() { const c = S.calc; c.res = calcEval(c.expr); renderLayer(); },
+  'pend-open'(ds) { const it = (S.lists.pendientes || []).find((x) => x.uid === ds.uid); S.modal = { type: 'pend-edit', uid: ds.uid, summary: it ? it.summary : 'Pendiente', f: { ...pendMeta(ds.uid) }, back: S.modal }; renderLayer(); },
+  'pend-who'(ds) { S.modal.f.who = S.modal.f.who === ds.w ? '' : ds.w; renderLayer(); },
+  'pend-tag'(ds) { S.modal.f.tag = S.modal.f.tag === ds.t ? '' : ds.t; renderLayer(); },
+  'pend-stars'(ds) { S.modal.f.stars = +ds.n; renderLayer(); },
+  'pend-save'() { const m = S.modal; const f = m.f; const clean = {}; if (f.who) clean.who = f.who; if (f.tag) clean.tag = f.tag; if (+f.stars > 0) clean.stars = +f.stars; if ((f.note || '').trim()) clean.note = f.note.trim(); S.modal = m.back || null; pendMutate((p) => { if (Object.keys(clean).length) p[m.uid] = clean; else delete p[m.uid]; }); },
   'alarm-off'() { S.alarm = false; if (!S.alarmMsg || S.alarmMsg.timer) S.timer = null; S.alarmMsg = null; clearInterval(alarmInt); render(); },
   'al-edit'(ds) {
     const a = ds.id ? (S.cfg.alarms || []).find((x) => x.id === ds.id) : null;
@@ -1787,6 +1820,18 @@ function calcEval(expr) {
     if (typeof v !== 'number' || !isFinite(v)) return 'Error';
     return String(Math.round(v * 1e10) / 1e10);
   } catch { return 'Error'; }
+}
+function pendModal(m) {
+  const f = m.f;
+  const whoBtns = PEND_WHO.map(([id, l, c]) => `<button class="${f.who === id ? 'on' : ''}" data-act="pend-who" data-w="${id}" style="${f.who === id ? `background:${c}22;border-color:${c};color:${c}` : ''}">${esc(l)}</button>`).join('');
+  const tagBtns = PEND_TAGS.map(([id, l]) => `<button class="${f.tag === id ? 'on' : ''}" data-act="pend-tag" data-t="${id}">${esc(l)}</button>`).join('');
+  const starBtns = [0, 10, 20, 30, 40].map((n) => `<button class="${(+f.stars || 0) === n ? 'on' : ''}" data-act="pend-stars" data-n="${n}">${n === 0 ? 'No' : '★ ' + n}</button>`).join('');
+  return `<h2>${esc(m.summary || 'Pendiente')}</h2>
+    <div class="field">¿Quién lo hace?<div class="pills">${whoBtns}</div></div>
+    <div class="field">Etiqueta<div class="pills">${tagBtns}</div></div>
+    <div class="field">Ofrecer a los chicos por estrellas<div class="pills">${starBtns}</div></div>
+    <label class="field">Nota (opcional)<input data-mf="note" value="${esc(f.note || '')}" placeholder="Ej: conseguir escalera"></label>
+    <div class="row2"><button class="btn ghost" data-act="close">Cancelar</button><button class="btn" data-act="pend-save">Guardar</button></div>`;
 }
 function calcModal() {
   const c = S.calc;

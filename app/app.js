@@ -1,7 +1,7 @@
 /* Centro Familiar — panel de la heladera conectado a Home Assistant */
 'use strict';
 
-const VERSION = '0.14.0';
+const VERSION = '0.14.1';
 const CFG_KEY = 'centro_familiar_cfg';
 const ha = new HAClient();
 const $app = document.getElementById('app');
@@ -616,6 +616,14 @@ function vacText(v) {
 
 /* ---------------- listas */
 function pendClaim(uid) { return (S.t && S.t.done || []).find((d) => d.pendUid === uid && d.st !== 'no') || null; }
+async function completePend(uid) {
+  const ent = S.cfg && S.cfg.pendientes;
+  const it = (S.lists.pendientes || []).find((i) => i.uid === uid);
+  if (!ent || !it || it.status === 'completed') return;
+  it.status = 'completed'; render();
+  try { await ha.callService('todo', 'update_item', { item: uid, status: 'completed' }, { entity_id: ent }); } catch (e) {}
+  try { await refreshLists(); render(); } catch {}
+}
 function offeredPendsFor(kidId) {
   return (S.lists.pendientes || []).filter((it) => {
     if (it.status !== 'needs_action') return false;
@@ -1113,6 +1121,7 @@ const A = {
     if (!it || !(m.stars > 0) || pendClaim(ds.uid)) { toast('Esa changa ya no está disponible'); return; }
     const auto = !!S.t.autoApprove;
     tMutate((T) => { T.done.push({ id: uid(), task: 'pend', pendUid: ds.uid, kid: k.id, day: todayKey(), st: auto ? 'ok' : 'pend', pts: +m.stars, title: '🏠 ' + it.summary, at: Date.now() }); });
+    if (auto) completePend(ds.uid);
     chime(); toast(auto ? `¡Ganaste ${m.stars} ★!` : '¡Listo! Falta que papá o mamá lo apruebe');
   },
   'alarm-off'() { S.alarm = false; if (!S.alarmMsg || S.alarmMsg.timer) S.timer = null; S.alarmMsg = null; clearInterval(alarmInt); render(); },
@@ -1727,8 +1736,8 @@ Object.assign(A, {
     chime(); celebrate('¡Pedido! 🎁');
   },
   't-approve'() { requirePin(() => { S.modal = { type: 'approve' }; renderLayer(); }, 'Para aprobar tareas y premios'); },
-  'ap-task'(ds) { tMutate((T) => { const d = T.done.find((x) => x.id === ds.id); if (d) d.st = ds.ok === '1' ? 'ok' : 'no'; }).then(() => { if (S.modal && S.modal.type === 'approve') renderLayer(); }); },
-  'ap-all'() { tMutate((T) => { T.done.forEach((d) => { if (d.st === 'pend') d.st = 'ok'; }); }).then(() => { toast('Todo aprobado'); renderLayer(); }); },
+  'ap-task'(ds) { let pu = null; tMutate((T) => { const d = T.done.find((x) => x.id === ds.id); if (d) { d.st = ds.ok === '1' ? 'ok' : 'no'; if (ds.ok === '1' && d.pendUid) pu = d.pendUid; } }).then(() => { if (pu) completePend(pu); if (S.modal && S.modal.type === 'approve') renderLayer(); }); },
+  'ap-all'() { const pus = []; tMutate((T) => { T.done.forEach((d) => { if (d.st === 'pend') { d.st = 'ok'; if (d.pendUid) pus.push(d.pendUid); } }); }).then(() => { pus.forEach(completePend); toast('Todo aprobado'); renderLayer(); }); },
   'ap-rw'(ds) { tMutate((T) => { const r = T.redeem.find((x) => x.id === ds.id); if (r) r.st = ds.st; }).then(() => renderLayer()); },
   'ap-adj'(ds) { tMutate((T) => { T.adj.push({ kid: ds.kid, d: +ds.n, why: 'Ajuste', day: todayKey(), at: Date.now() }); }).then(() => renderLayer()); },
   't-edit'() { requirePin(() => { S.tf = JSON.parse(JSON.stringify({ kids: S.t.kids, tasks: S.t.tasks, rewards: S.t.rewards, autoApprove: !!S.t.autoApprove })); S.tab = 'tareas-ajustes'; S.modal = null; render(); }, 'Para editar tareas y premios'); },
